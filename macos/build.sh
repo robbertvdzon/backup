@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")" && pwd)"
+output="$root/build"
+app="$output/Werkmap-back-up.app"
+sdk="$(xcrun --sdk macosx --show-sdk-path)"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Library/LaunchAgents" "$app/Contents/Resources"
+
+for architecture in arm64 x86_64; do
+  xcrun swiftc -parse-as-library -O -sdk "$sdk" \
+    -target "$architecture-apple-macos13.0" \
+    "$root"/Sources/*.swift -o "$output/backup-$architecture"
+done
+xcrun lipo -create "$output/backup-arm64" "$output/backup-x86_64" \
+  -output "$app/Contents/MacOS/WerkmapBackup"
+/bin/cp "$root/Info.plist" "$app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :BuildTimestamp string $(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+  "$app/Contents/Info.plist"
+/bin/cp "$root"/LaunchAgents/*.plist "$app/Contents/Library/LaunchAgents/"
+/bin/cp "$root/Resources/WerkmapBackup.icns" "$app/Contents/Resources/"
+/usr/bin/codesign --force --sign - "$app"
+/usr/bin/ditto -c -k --keepParent "$app" "$output/.Werkmap-back-up.zip"
+/bin/mv -f "$output/.Werkmap-back-up.zip" "$output/Werkmap-back-up.zip"
+printf '%s\n' "$output/Werkmap-back-up.zip"
