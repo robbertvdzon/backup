@@ -2,7 +2,7 @@
 
 ## Werkmap-back-up voor macOS
 
-Versie 0.7 is de selectiefase voor Karens archief. Karen werkt voorlopig
+Versie 0.8 is de selectiefase voor Karens archief. Karen werkt voorlopig
 vanaf de SSD via `~/data`. De app leest de mapstructuur en groottes en
 bewaart lokaal welke mappen naar het archief kunnen.
 
@@ -14,6 +14,10 @@ bewaart lokaal welke mappen naar het archief kunnen.
 - Een grijs gedeeltelijk vinkje betekent dat submappen zijn geselecteerd.
   Een bovenliggende keuze neemt de hele map mee. Bij het uitzetten blijven
   eerdere losse keuzes behouden.
+- Klik op een mapnaam voor de echte bestanden in het rechterpaneel.
+  Het pijltje klapt alleen submappen uit. Dubbelklik op een bestand om het
+  met de standaardapp te openen. Afbeeldingen openen in een interne viewer
+  met zoom en een terugknop. De bestandenlijst komt uit de opgeslagen index.
 - Elke rij toont **Totaal**, **Naar archief** en **In werkmap**.
   De samenvatting telt zonder overlap en vergelijkt de resterende werkdata
   met de grens van minder dan 600 GB. Bij een onvolledige scan blijft de

@@ -10,7 +10,7 @@ struct BackupApp: App {
         Window("Werkmap-back-up", id: "backup") {
             SelectionApp()
         }
-        .defaultSize(width: 1020, height: 720)
+        .defaultSize(width: 1140, height: 720)
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {}

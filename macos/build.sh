@@ -13,7 +13,8 @@ for architecture in arm64 x86_64; do
   xcrun swiftc -parse-as-library -O -sdk "$sdk" \
     -target "$architecture-apple-macos13.0" \
     "$root/Sources/AppFiles.swift" "$root/Sources/BackupApp.swift" \
-    "$root/Sources/ProjectIndex.swift" "$root/Sources/ProjectPlanner.swift" -o "$output/backup-$architecture"
+    "$root/Sources/ProjectIndex.swift" "$root/Sources/ProjectPlanner.swift" \
+    "$root/Sources/FolderFiles.swift" -o "$output/backup-$architecture"
 done
 xcrun lipo -create "$output/backup-arm64" "$output/backup-x86_64" \
   -output "$app/Contents/MacOS/WerkmapBackup"

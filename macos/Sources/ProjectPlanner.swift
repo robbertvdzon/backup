@@ -13,7 +13,6 @@ struct ProjectPlanner: View {
 
         var incomplete: Bool { folder?.incomplete ?? (bytes == nil) }
         var isFolder: Bool { folder != nil }
-        var expandable: Bool { folder.map { !$0.children.isEmpty || !$0.files.isEmpty } ?? false }
     }
 
     @AppStorage("selectionSourcePath") private var workPath = AppFiles.source
@@ -21,6 +20,7 @@ struct ProjectPlanner: View {
     @State private var entries: [String: Entry] = [:]
     @State private var selection = ArchiveSelection()
     @State private var expanded: Set<String> = []
+    @State private var selectedFolder: String?
     @State private var archivedBytes: [String: Int64] = [:]
     @State private var partialPaths: Set<String> = []
     @State private var loading = true
@@ -30,8 +30,8 @@ struct ProjectPlanner: View {
     @State private var notice: String?
 
     private let archiveTint = Color(red: 0.18, green: 0.57, blue: 0.54)
-    private let sizeWidth: CGFloat = 94
-    private let archiveWidth: CGFloat = 88
+    private let sizeWidth: CGFloat = 82
+    private let archiveWidth: CGFloat = 74
 
     private var rows: [Entry] {
         var result: [Entry] = []
@@ -51,11 +51,21 @@ struct ProjectPlanner: View {
             header
             summary
             goal
-            if showOverview { overview } else { contents }
+            if showOverview {
+                overview
+            } else {
+                HSplitView {
+                    contents.frame(minWidth: 600, idealWidth: 700)
+                    FolderFiles(folder: selectedFolder.flatMap { entries[$0]?.folder } ?? index?.root,
+                                source: workPath)
+                        .id((selectedFolder ?? "") + workPath)
+                        .frame(minWidth: 250, idealWidth: 300)
+                }
+            }
             bottomBar
         }
         .padding(24)
-        .frame(minWidth: 760, minHeight: 400)
+        .frame(minWidth: 930, minHeight: 400)
         .background(Color(nsColor: .windowBackgroundColor))
         .task(id: workPath) { await load(sourcePath: workPath) }
     }
@@ -158,25 +168,29 @@ struct ProjectPlanner: View {
         let amount = archivedBytes[entry.id] ?? 0
         return HStack(spacing: 12) {
             HStack(spacing: 7) {
-                if entry.expandable {
+                if let folder = entry.folder, !folder.children.isEmpty {
                     Button {
                         if !expanded.insert(entry.id).inserted { expanded.remove(entry.id) }
                     } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: expanded.contains(entry.id) ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.secondary).frame(width: 14)
-                            nameLabel(entry)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+                        Image(systemName: expanded.contains(entry.id) ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary).frame(width: 14)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel((expanded.contains(entry.id) ? "Klap in: " : "Klap uit: ") + entry.name)
                 } else {
                     Color.clear.frame(width: 14, height: 1)
-                    nameLabel(entry)
                 }
+                Button {
+                    selectedFolder = entry.id
+                } label: {
+                    nameLabel(entry)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Bestanden in " + entry.name)
+
             }
             .padding(.leading, CGFloat(min(entry.depth, 10)) * 12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -201,7 +215,7 @@ struct ProjectPlanner: View {
         .font(.callout)
         .padding(.horizontal, 16)
         .frame(height: 34)
-        .background(checked ? archiveTint.opacity(0.08) : Color.clear)
+        .background(selectedFolder == entry.id ? Color.accentColor.opacity(0.12) : checked ? archiveTint.opacity(0.08) : Color.clear)
     }
 
     private func nameLabel(_ entry: Entry) -> some View {
@@ -315,6 +329,7 @@ struct ProjectPlanner: View {
         archivedBytes = [:]
         partialPaths = []
         expanded = []
+        selectedFolder = nil
         notice = nil
         do {
             let saved = try ProjectStore.read(ArchiveSelection.self, from: ArchiveSelection.fileURL(for: sourcePath))
@@ -381,6 +396,7 @@ struct ProjectPlanner: View {
         collect(catalog.root, depth: 0)
         entries = lookup
         index = catalog
+        if let selectedFolder, lookup[selectedFolder] == nil { self.selectedFolder = nil }
         if initializeChoices && selectionReadable {
             let previewChoices: Set<String> = [
                 "karen/Muziekschool", "karen/groene ezel", "karen/shirtsKV",
