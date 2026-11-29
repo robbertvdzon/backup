@@ -101,6 +101,7 @@ struct WorkflowView: View {
                 Spacer()
                 Button { scan() } label: { Label("Scan mappen", systemImage: "arrow.clockwise") }
                     .disabled(state.busy || scanning || (config.isConfigured && !online && config.phase == .ssd))
+                if config.phase == .local { syncButton }
                 Text(AppFiles.buildDescription).font(.caption2)
             }.font(.caption).foregroundStyle(.secondary)
         }
@@ -191,6 +192,14 @@ struct WorkflowView: View {
         .background((error ? Color.orange : Color.teal).opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 
+    private var syncButton: some View {
+        Button { enqueue(.sync) } label: {
+            Label("Synchroniseer nu", systemImage: "externaldrive.badge.plus")
+        }
+        .disabled(state.busy || scanning || !online || !runnerActive || requests.contains { $0.kind == .sync })
+        .help("Kopieer nieuwe en gewijzigde bestanden uit de werkmap naar de SSD.")
+    }
+
     private var status: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(state.phase).font(.headline)
@@ -199,7 +208,7 @@ struct WorkflowView: View {
             if config.phase == .local {
                 Text("Nog te kopiëren: \(state.pendingFiles) onderdelen · " + size(state.pendingBytes))
                 Text("Laatste geslaagde synchronisatie: " + (state.lastSuccess?.formatted() ?? "nog geen"))
-                Button("Synchroniseer nu") { enqueue(.sync) }.disabled(state.busy || !online || !runnerActive)
+                syncButton
             }
             ForEach(requests) { item in
                 Text("Wachtrij · " + title(item.kind) + " " + item.paths.joined(separator: ", ")).lineLimit(2)

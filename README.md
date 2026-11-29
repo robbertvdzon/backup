@@ -2,7 +2,7 @@
 
 Native SwiftUI-app voor macOS 13+, Apple silicon en Intel.
 
-## Lokale ontwikkelversie 0.13.0
+## Lokale ontwikkelversie 0.13.1
 
 - Het **mappenscherm** indexeert `~/data`, bewaart keuzes en toont per map
   **Totaal**, **Lokaal**, **SSD** en **Archief**. Totaal telt een bestand per relatief pad eenmaal. De SSD-kolom omvat ook de archiefmap. Een gedeeltelijk vinkje betekent
@@ -45,7 +45,7 @@ wijst, begint de test op de SSD. De bevestigde migratie maakt op dat werkpad
 een lokale kopie van de actieve bestanden. Bij twee afzonderlijke mappen,
 bijvoorbeeld `~/ssd` en `~/data`, begint de test direct in de lokale fase.
 Voor beide opstellingen geldt de grens van 600 GB. De eerste scan toont de
-achterstand. Via **Activiteit → Synchroniseer nu** start je een kopie, of je
+achterstand. Met **Synchroniseer nu** onderin het hoofdscherm of in **Activiteit** start je een kopie, of je
 schakelt in Instellingen automatisch kopiëren in. Loskoppelen simuleert
 onbeschikbaarheid. Een reset brengt de voorbeeldsessie terug en bewaart de
 bestanden in beide gekozen mappen.
