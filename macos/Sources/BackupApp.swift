@@ -89,6 +89,7 @@ struct SelectionApp: View {
                     Text("Archief beheren").tag("workflow")
                 }
                 .pickerStyle(.segmented)
+                .labelsHidden()
                 .frame(width: 400)
                 Spacer()
 
@@ -106,8 +107,18 @@ struct SelectionApp: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 760, minHeight: 480)
-        .task { legacy.stop() }
+        .frame(minWidth: 980, minHeight: 540)
+        .task {
+            legacy.stop()
+            // Older saved window frames can predate the file inspector.
+            if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "backup" }) {
+                window.contentMinSize = NSSize(width: 980, height: 540)
+                let current = window.contentLayoutRect.size
+                if current.width < 980 || current.height < 540 {
+                    window.setContentSize(NSSize(width: max(980, current.width), height: max(540, current.height)))
+                }
+            }
+        }
         .onReceive(DistributedNotificationCenter.default().publisher(for: Notification.Name("nl.robbertvdzon.werkmapbackup.showWorkflow"))) { _ in
             page = "workflow"
             NSApp.activate(ignoringOtherApps: true)
