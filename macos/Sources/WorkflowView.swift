@@ -99,7 +99,7 @@ struct WorkflowView: View {
                     Text("Index van " + catalog.scannedAt.formatted(date: .abbreviated, time: .shortened)).lineLimit(1)
                 }
                 Spacer()
-                Button { scan() } label: { Label("Vernieuw index", systemImage: "arrow.clockwise") }
+                Button { scan() } label: { Label("Scan mappen", systemImage: "arrow.clockwise") }
                     .disabled(state.busy || scanning || (config.isConfigured && !online && config.phase == .ssd))
                 Text(AppFiles.buildDescription).font(.caption2)
             }.font(.caption).foregroundStyle(.secondary)
@@ -173,7 +173,7 @@ struct WorkflowView: View {
                     .foregroundStyle(error ? Color.orange : online ? .teal : .secondary) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(heading).font(.callout.weight(.semibold)).lineLimit(2)
-                    Text(error ? state.detail : context).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(error || (state.busy && state.detail.hasPrefix("Inhoud controleren")) ? state.detail : context).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer()
                 if running && state.totalFiles > 0 {
@@ -213,26 +213,26 @@ struct WorkflowView: View {
     }
 
     private func title(_ kind: WorkflowCommand.Kind) -> String {
-        switch kind { case .sync: return "Synchroniseren"; case .scan: return "Index vernieuwen"
+        switch kind { case .sync: return "Synchroniseren"; case .scan: return "Scan mappen"
         case .archive: return "Archiveren"; case .restore: return "Terugzetten"; case .migrate: return "Overgaan naar lokaal werken" }
     }
 
     private var settings: some View {
-        Form {
+        VStack(alignment: .leading, spacing: 16) {
             if AppFiles.testing {
-                Section("Eigen testmappen") {
+                settingsGroup("Eigen testmappen") {
                     folderField("SSD-map", value: $draftSSD)
                     folderField("Werkmap", value: $draftWork)
                     if config.testFolders == nil && !editedFolders {
                         Button("Gebruik deze mappen") { applyFolders() }.disabled(cannotApply)
                     }
-                    Text("Verwijst de werkmap via een symlink naar de SSD-map? Dan begint de test op de SSD. Met een aparte werkmap begint de test in de lokale fase.")
+                    Text("Een symlink naar de SSD start de SSD-fase. Een zelfstandige werkmap start de lokale fase.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Section("Werkplek") {
+            settingsGroup("Werkplek") {
                 LabeledContent("Fase", value: phase)
-                LabeledContent(AppFiles.testing ? "Test-SSD" : "SSD", value: config.diskHint.isEmpty ? "Nog niet gekozen" : config.diskHint)
+                if !AppFiles.testing { LabeledContent("SSD", value: config.diskHint.isEmpty ? "Nog niet gekozen" : config.diskHint) }
                 if !AppFiles.testing && !config.isConfigured {
                     Button("Kies map voor archiefselectie…") {
                         let picker = NSOpenPanel()
@@ -273,43 +273,56 @@ struct WorkflowView: View {
                     }.disabled(state.busy || !requests.isEmpty)
                 }
             }
-            Section("Synchronisatiemeldingen") {
-                Text("Na zeven dagen zonder geslaagde synchronisatie krijg je dagelijks een herinnering totdat de werkmap weer bij is.")
-                if notificationStatus == .authorized { Label("Mac-meldingen toegestaan", systemImage: "bell.fill") }
-                else if notificationStatus == .denied {
-                    Button("Open meldingsinstellingen van macOS") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") { NSWorkspace.shared.open(url) }
-                    }
-                } else { Button("Sta meldingen toe…") { requestNotifications() } }
-            }
-            Section("Testomgeving") {
-                if AppFiles.testing {
-                    Button("Toon testwerkmap in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: config.dataPath)) }
-                        .disabled(config.phase == .ssd && !online)
-                    if config.phase == .local {
-                        Button("Simuleer acht dagen zonder sync") {
-                            TestRunner.shared.simulateMissedWeek()
-                            panel = nil
-                        }.disabled(online || state.busy)
-                    }
-                    Button("Begin opnieuw…") { confirmReset = true }.disabled(state.busy || scanning || applyingFolders)
-                } else {
-                    Button("Open testomgeving") {
-                        let setup = NSWorkspace.OpenConfiguration()
-                        setup.createsNewApplicationInstance = true
-                        setup.arguments = ["--testomgeving"]
-                        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: setup) { _, error in
-                            if let error { DispatchQueue.main.async { notice = error.localizedDescription } }
+            HStack(alignment: .top, spacing: 22) {
+                settingsGroup("Synchronisatiemeldingen") {
+                    Text("Na zeven dagen zonder geslaagde synchronisatie krijg je dagelijks een herinnering totdat de werkmap weer bij is.")
+                    if notificationStatus == .authorized { Label("Mac-meldingen toegestaan", systemImage: "bell.fill") }
+                    else if notificationStatus == .denied {
+                        Button("Open meldingsinstellingen van macOS") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") { NSWorkspace.shared.open(url) }
+                        }
+                    } else { Button("Sta meldingen toe…") { requestNotifications() } }
+                }
+                settingsGroup("Testomgeving") {
+                    if AppFiles.testing {
+                        Button("Toon testwerkmap in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: config.dataPath)) }
+                            .disabled(config.phase == .ssd && !online)
+                        if config.phase == .local {
+                            Button("Simuleer acht dagen zonder sync") {
+                                TestRunner.shared.simulateMissedWeek()
+                                panel = nil
+                            }.disabled(online || state.busy)
+                        }
+                        Button("Begin opnieuw…") { confirmReset = true }.disabled(state.busy || scanning || applyingFolders)
+                    } else {
+                        Button("Open testomgeving") {
+                            let setup = NSWorkspace.OpenConfiguration()
+                            setup.createsNewApplicationInstance = true
+                            setup.arguments = ["--testomgeving"]
+                            NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: setup) { _, error in
+                                if let error { DispatchQueue.main.async { notice = error.localizedDescription } }
+                            }
                         }
                     }
                 }
             }
-        }.formStyle(.grouped)
+            Spacer(minLength: 0)
+        }
+        .toggleStyle(.switch).controlSize(.small)
+    }
+
+    private func settingsGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline)
+            Divider()
+            content()
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func folderField(_ title: String, value: Binding<String>) -> some View {
         HStack {
-            TextField(title, text: value)
+            Text(title).frame(width: 62, alignment: .leading)
+            TextField(title, text: value).labelsHidden().textFieldStyle(.roundedBorder)
             Button("Kies…") {
                 let picker = NSOpenPanel()
                 picker.title = title
@@ -468,11 +481,30 @@ struct WorkflowView: View {
         Task {
             defer { scanning = false }
             do {
-                let catalog = try await Task.detached(priority: .utility) {
-                    try ProjectIndex.scan(source: URL(fileURLWithPath: path), excluding: ["archief"])
+                let current = config
+                let previous = active
+                let previousMirror = diskCatalog
+                let disk = WorkflowStore.disk(for: current)
+                let (work, copy) = try await Task.detached(priority: .utility) {
+                    let compare = current.phase == .local
+                    var work = try ProjectIndex.scan(source: URL(fileURLWithPath: path), excluding: ["archief"],
+                                                     verifyContents: compare, previous: previous)
+                    work.volumeID = current.volumeID
+                    var copy: ProjectIndex?
+                    if compare, let disk {
+                        copy = try ProjectIndex.scan(source: disk, excluding: ["archief"], verifyContents: true, previous: previousMirror)
+                        copy?.volumeID = current.volumeID
+                    }
+                    if let disk { try WorkflowStore.verify(disk, config: current) }
+                    return (work, copy)
                 }.value
-                try ProjectStore.write(catalog, to: ProjectIndex.cacheURL)
-                active = catalog
+                guard config.revision == current.revision, (config.isConfigured ? config.dataPath : planningPath) == path || AppFiles.testing else { return }
+                if let copy {
+                    try ProjectStore.write(copy, to: WorkflowStore.diskIndex)
+                    diskCatalog = copy
+                }
+                try ProjectStore.write(work, to: ProjectIndex.cacheURL)
+                active = work
             } catch { notice = error.localizedDescription }
         }
     }

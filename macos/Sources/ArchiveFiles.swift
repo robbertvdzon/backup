@@ -2,12 +2,54 @@ import CryptoKit
 import Darwin
 import Foundation
 
+// Darwin exposes creation, modification and access timestamps for copying. The kernel
+// owns inode change time (ctime); it is useful for cache invalidation, never for copying.
+struct FileTimes {
+    let info: stat
+
+    init(_ url: URL) throws {
+        var value = stat()
+        guard lstat(url.path, &value) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        info = value
+    }
+
+    static func stamp(_ value: timespec) -> String { "\(value.tv_sec).\(value.tv_nsec)" }
+    var modified: String { Self.stamp(info.st_mtimespec) }
+    var created: String { Self.stamp(info.st_birthtimespec) }
+    var cacheKey: String {
+        "\(info.st_dev)/\(info.st_ino)/\(info.st_size)/" + modified + "/" + Self.stamp(info.st_ctimespec)
+    }
+
+    func apply(to path: String, relativeTo directory: Int32 = AT_FDCWD) throws {
+        var attributes = attrlist()
+        attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+        attributes.commonattr = attrgroup_t(ATTR_CMN_CRTIME | ATTR_CMN_MODTIME | ATTR_CMN_ACCTIME)
+        var times = [info.st_birthtimespec, info.st_mtimespec, info.st_atimespec]
+        let result = times.withUnsafeMutableBytes { buffer in
+            setattrlistat(directory, path, &attributes, buffer.baseAddress, buffer.count, UInt32(FSOPT_NOFOLLOW))
+        }
+        guard result == 0 else {
+            throw WorkflowError("Tijdstempels konden niet worden overgenomen voor " + path + ": " + String(cString: strerror(errno)))
+        }
+        var saved = stat()
+        guard fstatat(directory, path, &saved, AT_SYMLINK_NOFOLLOW) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard Self.stamp(saved.st_mtimespec) == modified, Self.stamp(saved.st_birthtimespec) == created else {
+            throw WorkflowError("De bestemming bewaart de aanmaak- of wijzigingstijd niet met dezelfde precisie: " + path)
+        }
+    }
+}
+
 struct ArchiveEntry: Codable, Equatable {
     enum Kind: String, Codable { case directory, file, link }
     let kind: Kind
     let bytes: Int64
     let modified: Date?
     let link: String?
+    var modificationStamp: String?
+    var creationStamp: String?
+    var changeStamp: String?
 }
 
 struct ArchiveInventory: Codable {
@@ -19,7 +61,7 @@ struct ArchiveInventory: Codable {
         ".DocumentRevisions-V100", ".DS_Store", ".VolumeIcon.icns", ".bzvol", ".werkmap-archief.json"
     ]
 
-    static func scan(_ root: URL, excludingArchive: Bool = false) throws -> Self {
+    static func scan(_ root: URL, excludingArchive: Bool = false, directoryTimes: (String, FileTimes) -> Void = { _, _ in }) throws -> Self {
         let fm = FileManager.default
         let root = root.resolvingSymlinksInPath().standardizedFileURL
         guard (try root.resourceValues(forKeys: [.isDirectoryKey])).isDirectory == true else {
@@ -34,11 +76,13 @@ struct ArchiveInventory: Codable {
                 if prefix.isEmpty && (metadata.contains(name) || excludingArchive && name == "archief") { continue }
                 let path = prefix.isEmpty ? name : prefix + "/" + name
                 let values = try item.resourceValues(forKeys: keys)
+                let times = try FileTimes(item)
                 if values.isSymbolicLink == true {
                     entries[path] = ArchiveEntry(kind: .link, bytes: 0, modified: nil,
                                                  link: try fm.destinationOfSymbolicLink(atPath: item.path))
                 } else if values.isDirectory == true {
                     entries[path] = ArchiveEntry(kind: .directory, bytes: 0, modified: nil, link: nil)
+                    directoryTimes(path, times)
                     try walk(item, prefix: path)
                 } else if values.isRegularFile == true, let size = values.fileSize {
                     entries[path] = ArchiveEntry(kind: .file, bytes: Int64(size),
@@ -46,6 +90,9 @@ struct ArchiveInventory: Codable {
                 } else {
                     throw WorkflowError("Onleesbaar of onbekend bestandstype: " + path)
                 }
+                entries[path]?.modificationStamp = times.modified
+                entries[path]?.creationStamp = times.created
+                entries[path]?.changeStamp = FileTimes.stamp(times.info.st_ctimespec)
             }
         }
         try walk(root, prefix: "")
@@ -153,6 +200,7 @@ enum ArchiveFiles {
         }
         let temporary = ".werkmap-kopie-" + UUID().uuidString
         defer { unlinkat(directory, temporary, 0) }
+        let times = try FileTimes(source)
         let attributes = try fm.attributesOfItem(atPath: source.path)
         if attributes[.type] as? FileAttributeType == .typeSymbolicLink {
             let link = try fm.destinationOfSymbolicLink(atPath: source.path)
@@ -179,6 +227,8 @@ enum ArchiveFiles {
             guard fsync(output) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         }
         try verifyDisk()
+        guard try FileTimes(source).cacheKey == times.cacheKey else { throw WorkflowError("De bron veranderde tijdens het kopiëren.") }
+        try times.apply(to: temporary, relativeTo: directory)
         // Both names are relative to the held directory, even if the SSD is disconnected.
         guard renameat(directory, temporary, directory, destination.lastPathComponent) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -191,19 +241,24 @@ enum ArchiveFiles {
         var files: Int { paths.count }
     }
 
-    static func pending(source: ArchiveInventory, target: ArchiveInventory) -> Pending {
+    static func pending(source: ArchiveInventory, target: ArchiveInventory, contentDifferences: Set<String> = []) -> Pending {
         let paths = source.entries.keys.filter { path in
             let item = source.entries[path]!
-            return item != target.entries[path]
+            guard let other = target.entries[path] else { return true }
+            return item.kind != other.kind || item.bytes != other.bytes || item.link != other.link ||
+                item.modificationStamp != other.modificationStamp || item.creationStamp != other.creationStamp ||
+                item.modified != other.modified || contentDifferences.contains(path)
         }.sorted()
         return Pending(paths: paths, bytes: paths.reduce(0) { $0 + (source.entries[$1]?.bytes ?? 0) })
     }
 
     static func sync(_ source: URL, to destination: URL, excludingArchive: Bool = true,
-                     exact: Bool = false, verifyDisk: () throws -> Void,
+                     exact: Bool = false, contentDifferences: Set<String> = [], verifyDisk: () throws -> Void,
                      progress: (Int, Int) throws -> Void) throws {
         try verifyDisk()
-        let inventory = try ArchiveInventory.scan(source, excludingArchive: excludingArchive)
+        let rootTimes = try FileTimes(source.resolvingSymlinksInPath())
+        var directories: [String: FileTimes] = [:]
+        let inventory = try ArchiveInventory.scan(source, excludingArchive: excludingArchive) { directories[$0] = $1 }
         var target = try ArchiveInventory.scan(destination, excludingArchive: excludingArchive)
         if exact {
             for path in target.entries.keys.sorted(by: { $0.count > $1.count }) {
@@ -214,7 +269,7 @@ enum ArchiveFiles {
             }
             target = try ArchiveInventory.scan(destination, excludingArchive: excludingArchive)
         }
-        let changes = pending(source: inventory, target: target)
+        let changes = pending(source: inventory, target: target, contentDifferences: contentDifferences)
         for path in inventory.entries.keys.sorted() {
             let entry = inventory.entries[path]!
             let out = destination.appendingPathComponent(path)
@@ -243,7 +298,19 @@ enum ArchiveFiles {
                 if (try? fm.attributesOfItem(atPath: item.path)) != nil { try fm.removeItem(at: item) }
             }
         }
+        // Creating or replacing a child changes the directory mtime, so restore it last.
+        for (path, times) in directories {
+            let out = destination.appendingPathComponent(path)
+            let copied = try FileTimes(out)
+            if times.modified != copied.modified || times.created != copied.created {
+                try verifyDisk()
+                try times.apply(to: out.path)
+            }
+        }
         try verifyDisk()
+        // A staging or project directory represents the copied source itself;
+        // the root of a shared SSD also contains the separate archive.
+        if exact || !excludingArchive { try rootTimes.apply(to: destination.path) }
     }
 
     static func fingerprints(_ root: URL, excludingArchive: Bool = false,

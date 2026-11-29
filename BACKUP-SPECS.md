@@ -1,6 +1,6 @@
 # Werkmap, SSD en archief
 
-Bijgewerkt op 29 november 2026. De lokale ontwikkelversie is 0.12.4.
+Bijgewerkt op 29 november 2026. De lokale ontwikkelversie is 0.13.0.
 De versie op Karens Mac en de bestaande download worden afzonderlijk bijgewerkt.
 
 ## Fasen
@@ -12,7 +12,7 @@ naar het externe volume. De app indexeert de mappen en bestandsmetadata,
 bewaart de index lokaal en onthoudt de archiefkeuzes. Tot archiveren expliciet
 is ingeschakeld, blijven deze keuzes een planning.
 
-De boom toont altijd de werkmap. Archiefmappen worden op hetzelfde relatieve pad samengevoegd. Het vinkje **Verberg gearchiveerde folders** staat aanvankelijk uit. De app bewaart de gekozen zichtbaarheid voor de volgende start. De kolommen tonen **Totaal**, **Lokaal**, **SSD** en **Archief**. Totaal neemt per relatief bestandspad de actieve werkversie, anders de SSD-kopie, anders de archiefversie. SSD omvat zowel de actieve kopie als het archief. In de SSD-fase is Lokaal nul. Offline gebruikt de app de laatst bekende SSD-index. Boven de boom blijft de geplande omvang na het archiveren en terugzetten zichtbaar.
+De boom toont altijd de werkmap. Archiefmappen worden op hetzelfde relatieve pad samengevoegd. Het vinkje **Verberg gearchiveerde folders** staat aanvankelijk uit. De app bewaart de gekozen zichtbaarheid voor de volgende start. De kolommen tonen **Totaal**, **Lokaal**, **SSD** en **Archief**. Totaal neemt per relatief bestandspad de actieve werkversie, anders de SSD-kopie, anders de archiefversie. SSD omvat zowel de actieve kopie als het archief. Lokaal telt de actieve werkmap, ook wanneer deze via een symlink naar de SSD wijst. Offline gebruikt de app de laatst bekende SSD-index. Boven de boom blijft de geplande omvang na het archiveren en terugzetten zichtbaar.
 Een gemengd vinkje toont dat submappen zijn geselecteerd. Uitklappen toont
 alle directe submappen. De samenvatting meldt wanneer minder dan 600 GB
 actieve data overblijft. Bij een onvolledige scan blijft de doelstatus
@@ -124,7 +124,7 @@ voor die mappen verwijderd.
 ## Status, sessies en herstel na fouten
 
 Het mappenscherm kan de archiefinhoud in de werkmapboom tonen of verbergen. De
-lijst gebruikt opgeslagen indices. **Index vernieuwen** vraagt een
+lijst gebruikt opgeslagen indices. **Scan mappen** vraagt een
 actuele scan aan. Het statusscherm toont de lopende fase, voortgang,
 achterstand en laatste geslaagde synchronisatie.
 
@@ -168,18 +168,15 @@ in beide back-updiensten, Syncthing en gekoppelde Adobe-bestanden worden
 gecontroleerd. De laatste bekende controle op Karens Mac meldde ongeveer
 257 GB interne vrije ruimte. De migratie gebruikt altijd de actuele meting.
 
-## Open bevindingen uit de testronde van 29 november 2026
+## Bestandsvergelijking en weergave (0.13.0)
 
-Deze punten worden na de testronde gezamenlijk opgepakt.
+**Scan mappen** vergelijkt per locatie namen, grootte en tijdstempels met de vorige scan. Een blauwe stip markeert ook bovenliggende mappen. Bij lokaal werken bewaart de index bovendien een SHA-256 van beide bestandsforks. De scan hergebruikt deze inhoudscontrole bij dezelfde bestandsidentiteit, grootte, wijzigingstijd en macOS-metadatatijd. Oude indices blijven leesbaar. De eerstvolgende scan vult de ontbrekende informatie aan.
 
-- Bij kopiëren en synchroniseren moeten bestanden én mappen hun oorspronkelijke tijdstempels behouden. Controleer bij migratie, sync en terugzetten welke tijdstempels macOS en het doelvolume kunnen overnemen, ook bij geneste en lege mappen.
-- Hernoem de knop **Vernieuw index** naar **Scan mappen**. De scan moet grootte en wijzigingstijd per bestand vergelijken en wijzigingen in de bovenliggende mappen zichtbaar maken. Neem ook toevoegingen, verwijderingen en hernoemingen mee. Een bestand kan inhoudelijk wijzigen terwijl de grootte en de wijzigingstijd van zijn bovenliggende map gelijk blijven.
-- Toon per map of de lokale werkmap en haar actieve SSD-kopie exact overeenkomen. Gelijke grootte en wijzigingstijd geven een snelle indicatie. Voor de aanduiding *exact gelijk* is ook controle van de inhoud nodig. Maak zichtbaar wanneer de laatste vergelijking plaatsvond, ook als de SSD inmiddels losgekoppeld is.
-- **Lokaal** moet in elke fase de grootte van de bestanden in de werkmap tonen, zowel bovenaan als per map. In de beginsituatie wijst `~/data/data` naar `~/data/ssd`. Met een leeg archief tonen **Lokaal** en **SSD** dan dezelfde 1,8 MB. **Totaal** blijft 1,8 MB.
-- Na sluiten en heropenen zijn de geselecteerde submappen nog aangevinkt, maar ontbreekt het streepje `[−]` bij **Uitgeverij Linde** en, volgens de tester, ook bij **Galerie West**. Een bovenliggende map die zelf niet geselecteerd is, moet meteen een streepje tonen zodra een afstammeling geselecteerd is, ook als de map is ingeklapt. Test dit bij herstart met Linde/Binnenwerk en Linde/Omslagen beide aangevinkt en met een selectie onder het ingeklapte West.
-- Op hetzelfde scherm staat **Naar archief** na heropenen op 0 B terwijl onder meer **Atelier Noord** en **Festival aan Zee** volledig geselecteerd zijn. Bereken de geplande omvang en **Werkmap na selectie** bij openen uit de bewaarde selectie en de index, zonder dat de gebruiker eerst een vinkje hoeft te wijzigen.
+Tijdens lokaal werken toont de boom per map **Gelijk**, **Verschilt**, **Alleen lokaal** of **Onbekend**. Gelijk vereist overeenkomende paden, bestandstypen, inhoud, linkdoelen en aanmaak- en wijzigingstijden binnen de vergeleken mappen. Offline staat de vergelijkingstijd van de opgeslagen gegevens erbij. In de eerste fase toont **Lokaal** de werkmap via de symlink. Totaal telt dezelfde bestanden eenmaal.
 
-- Het instellingenvenster moet op Robberts MacBook zonder scrollen te bedienen zijn. In de fase **Archiveren op SSD** is alleen de kop **Synchronisatiemeldingen** zichtbaar en vallen de bijbehorende opties en de testbediening eronder buiten beeld. Controleer de indeling op dezelfde schermgrootte, ook in de fase **Lokaal werken**.
+Kopiëren neemt op APFS aanmaak-, wijzigings- en toegangstijden over, ook voor mappen en symbolische links. Maptijden worden na hun bestanden gezet. macOS beheert de inode-wijzigingstijd (ctime) zelf. Lezen kan de toegangstijd later weer wijzigen. Bij een fout bij het instellen van de tijden meldt de bewerking dit.
+
+De gedeeltelijke vinkjes en de omvang van de archiefselectie komen bij openen uit dezelfde bewaarde keuzes en mapindex. Het instellingenvenster toont werkplek, meldingen en testbediening zonder scrollen.
 
 ## Validatie
 

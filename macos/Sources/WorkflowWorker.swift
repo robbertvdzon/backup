@@ -150,9 +150,6 @@ final class WorkflowWorker {
             let cached = try ProjectStore.read(SSDSnapshot.self, from: targetURL)
             target = cached?.volumeID == config.volumeID ? cached!.inventory : ArchiveInventory(entries: [:])
         }
-        let pending = ArchiveFiles.pending(source: source, target: target)
-        state.pendingFiles = pending.files
-        state.pendingBytes = pending.bytes
         let newSignature = try source.signature()
         if signature != newSignature {
             if Date() < nextIndex { try refreshActive(config: config, disk: disk) }
@@ -160,6 +157,10 @@ final class WorkflowWorker {
             changedAt = Date()
             if pendingSince == nil { pendingSince = Date() }
         }
+        if let disk, Date() >= nextIndex { try refreshIndexes(config: config, disk: disk) }
+        let pending = ArchiveFiles.pending(source: source, target: target, contentDifferences: try contentDifferences(config))
+        state.pendingFiles = pending.files
+        state.pendingBytes = pending.bytes
         guard let disk else {
             state.phase = "Wacht op SSD"
             state.detail = "Achterstand geschat met de laatst bekende SSD-index."
@@ -188,7 +189,6 @@ final class WorkflowWorker {
             state.lastReminder = nil
             pendingSince = nil
         }
-        if Date() >= nextIndex { try refreshIndexes(config: config, disk: disk) }
     }
 
     private var nextReminderAttempt = Date.distantPast
@@ -279,7 +279,7 @@ final class WorkflowWorker {
                 }
                 switch command.kind {
                 case .sync:
-                    try engine.sync()
+                    try engine.sync(contentDifferences: contentDifferences(current))
                     let inventory = try ArchiveInventory.scan(disk, excludingArchive: true)
                     try ProjectStore.write(SSDSnapshot(volumeID: current.volumeID, inventory: inventory),
                                            to: AppFiles.directory.appendingPathComponent("last-ssd-inventory.json"))
@@ -339,29 +339,58 @@ final class WorkflowWorker {
         }
     }
 
+    private var cachedDifferences: (revision: UUID, paths: Set<String>)?
+
+    private func contentDifferences(_ config: WorkflowConfig) throws -> Set<String> {
+        if let saved = cachedDifferences, saved.revision == config.revision { return saved.paths }
+        var paths = Set<String>()
+        if let work = try ProjectStore.read(ProjectIndex.self, from: ProjectIndex.cacheURL),
+           let copy = try ProjectStore.read(ProjectIndex.self, from: WorkflowStore.diskIndex),
+           work.sourcePath == config.dataPath, work.volumeID == config.volumeID, copy.volumeID == config.volumeID {
+            work.root.contentDifferences(from: copy.root, into: &paths)
+        }
+        cachedDifferences = (config.revision, paths)
+        return paths
+    }
+
+    private func scanningFile(_ name: String) throws {
+        if Date().timeIntervalSince(lastWrite) >= 0.4 {
+            state.detail = "Inhoud controleren · " + name
+            try writeState()
+            lastWrite = Date()
+        }
+    }
+
     private func refreshActive(config: WorkflowConfig, disk: URL? = nil) throws {
-        var active = try ProjectIndex.scan(source: URL(fileURLWithPath: config.dataPath), excluding: ["archief"])
+        let previous = try? ProjectStore.read(ProjectIndex.self, from: ProjectIndex.cacheURL)
+        var active = try ProjectIndex.scan(source: URL(fileURLWithPath: config.dataPath), excluding: ["archief"],
+                                           verifyContents: config.phase == .local, previous: previous?.volumeID == config.volumeID ? previous : nil, scanningFile: scanningFile)
         active.volumeID = config.volumeID
         if let disk { try WorkflowStore.verify(disk, config: config) }
         try ProjectStore.write(active, to: WorkflowStore.activeIndex)
         try ProjectStore.write(active, to: ProjectIndex.cacheURL)
+        cachedDifferences = nil
     }
 
     private func refreshDiskIndex(config: WorkflowConfig, disk: URL) throws {
-        var catalog = try ProjectIndex.scan(source: disk, excluding: ["archief"])
+        let previous = try? ProjectStore.read(ProjectIndex.self, from: WorkflowStore.diskIndex)
+        var catalog = try ProjectIndex.scan(source: disk, excluding: ["archief"], verifyContents: true,
+                                            previous: previous?.volumeID == config.volumeID ? previous : nil, scanningFile: scanningFile)
         try WorkflowStore.verify(disk, config: config)
         catalog.volumeID = config.volumeID
         try ProjectStore.write(catalog, to: WorkflowStore.diskIndex)
+        cachedDifferences = nil
     }
 
     private func refreshIndexes(config: WorkflowConfig, disk: URL) throws {
-        let previous = (state.phase, state.busy, state.doneFiles, state.totalFiles)
-        state.phase = "Mappenlijst vernieuwen"
+        let previous = (state.phase, state.busy, state.doneFiles, state.totalFiles, state.detail)
+        state.detail = ""
+        state.phase = config.phase == .local ? "Mappen scannen en inhoud vergelijken" : "Mappen scannen"
         state.busy = true
         state.doneFiles = 0
         state.totalFiles = 0
         try writeState()
-        defer { (state.phase, state.busy, state.doneFiles, state.totalFiles) = previous }
+        defer { (state.phase, state.busy, state.doneFiles, state.totalFiles, state.detail) = previous }
         try WorkflowStore.verify(disk, config: config)
         let source = URL(fileURLWithPath: config.dataPath)
         if config.phase == .ssd && source.resolvingSymlinksInPath().standardizedFileURL.path != disk.standardizedFileURL.path {
@@ -371,7 +400,8 @@ final class WorkflowWorker {
         if config.phase == .local { try refreshDiskIndex(config: config, disk: disk) }
         let archive = disk.appendingPathComponent("archief")
         if FileManager.default.fileExists(atPath: archive.path) {
-            var catalog = try ProjectIndex.scan(source: archive)
+            let previousArchive = try? ProjectStore.read(ProjectIndex.self, from: WorkflowStore.archiveIndex)
+            var catalog = try ProjectIndex.scan(source: archive, previous: previousArchive?.volumeID == config.volumeID ? previousArchive : nil)
             catalog.volumeID = config.volumeID
             try WorkflowStore.verify(disk, config: config)
             try ProjectStore.write(catalog, to: WorkflowStore.archiveIndex)

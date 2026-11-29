@@ -5,6 +5,10 @@ struct ProjectFolder: Codable, Identifiable {
     struct File: Codable {
         let name: String
         let bytes: Int64?
+        var modified: String?
+        var created: String?
+        var identity: String?
+        var digest: String?
     }
 
     let id: String
@@ -13,6 +17,22 @@ struct ProjectFolder: Codable, Identifiable {
     let incomplete: Bool
     let files: [File]
     let children: [ProjectFolder]
+    var modified: String?
+    var created: String?
+    var changedSinceScan: Bool?
+
+    func contentDifferences(from copy: ProjectFolder, into paths: inout Set<String>) {
+        let copies = Dictionary(uniqueKeysWithValues: copy.files.map { ($0.name, $0) })
+        for file in files {
+            if let digest = file.digest, let other = copies[file.name]?.digest, digest != other {
+                paths.insert(id.isEmpty ? file.name : id + "/" + file.name)
+            }
+        }
+        let folders = Dictionary(uniqueKeysWithValues: copy.children.map { ($0.name, $0) })
+        for child in children {
+            if let other = folders[child.name] { child.contentDifferences(from: other, into: &paths) }
+        }
+    }
 }
 
 struct ProjectIndex: Codable {
@@ -24,10 +44,11 @@ struct ProjectIndex: Codable {
 
     static let cacheURL = AppFiles.directory.appendingPathComponent("ssd-selection-index.json")
 
-    static func scan(source: URL, excluding: Set<String> = []) throws -> Self {
+    static func scan(source: URL, excluding: Set<String> = [], verifyContents: Bool = false,
+                     previous: ProjectIndex? = nil, scanningFile: ((String) throws -> Void)? = nil) throws -> Self {
         let root = source.resolvingSymlinksInPath().standardizedFileURL
-        var scanner = Scanner(excludedRoots: excluding)
-        let catalog = try scanner.folder(root, relativePath: "")
+        var scanner = Scanner(excludedRoots: excluding, verifyContents: verifyContents, scanningFile: scanningFile)
+        let catalog = try scanner.folder(root, relativePath: "", previous: previous?.sourcePath == source.path ? previous?.root : nil)
         return Self(scannedAt: Date(), sourcePath: source.path, root: catalog,
                     skippedEntries: scanner.skippedEntries)
     }
@@ -36,13 +57,18 @@ struct ProjectIndex: Codable {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]
         var skippedEntries = 0
         var excludedRoots: Set<String>
+        var verifyContents: Bool
+        let scanningFile: ((String) throws -> Void)?
         let volumeMetadata: Set<String> = [
             ".Spotlight-V100", ".Trashes", ".fseventsd", ".TemporaryItems",
             ".DocumentRevisions-V100", ".DS_Store", ".VolumeIcon.icns", ".bzvol", ".werkmap-archief.json"
         ]
 
-        mutating func folder(_ url: URL, relativePath: String) throws -> ProjectFolder {
+        mutating func folder(_ url: URL, relativePath: String, previous: ProjectFolder?) throws -> ProjectFolder {
             try Task.checkCancellation()
+            let priorFiles = Dictionary(uniqueKeysWithValues: (previous?.files ?? []).map { ($0.name, $0) })
+            let priorChildren = Dictionary(uniqueKeysWithValues: (previous?.children ?? []).map { ($0.name, $0) })
+            let directoryTimes = try? FileTimes(url)
             let entries: [URL]
             do {
                 entries = try FileManager.default.contentsOfDirectory(
@@ -68,17 +94,34 @@ struct ProjectIndex: Codable {
                 }
                 let name = entry.lastPathComponent
                 if values.isSymbolicLink == true {
-                    files.append(.init(name: name, bytes: nil))
+                    let times = try? FileTimes(entry)
+                    let link = try? FileManager.default.destinationOfSymbolicLink(atPath: entry.path)
+                    files.append(.init(name: name, bytes: nil, modified: times?.modified, created: times?.created, digest: link.map { "link:" + $0 }))
                 } else if values.isDirectory == true {
                     let path = relativePath.isEmpty ? name : relativePath + "/" + name
-                    let child = try folder(entry, relativePath: path)
+                    var child = try folder(entry, relativePath: path, previous: priorChildren[name])
+                    if previous?.modified != nil && priorChildren[name] == nil { child.changedSinceScan = true }
                     children.append(child)
                     bytes += child.bytes
                     incomplete = incomplete || child.incomplete
                 } else if values.isRegularFile == true, let size = values.fileSize {
                     let count = Int64(size)
                     bytes += count
-                    files.append(.init(name: name, bytes: count))
+                    let times = try? FileTimes(entry)
+                    var digest: String?
+                    if verifyContents, let times {
+                        if let prior = priorFiles[name], prior.identity == times.cacheKey, prior.bytes == count {
+                            digest = prior.digest
+                        }
+                        if digest == nil {
+                            try scanningFile?(entry.lastPathComponent)
+                            digest = try? ArchiveFiles.digest(entry)
+                            if (try? FileTimes(entry).cacheKey) != times.cacheKey { digest = nil }
+                        }
+                        if digest == nil { incomplete = true; skippedEntries += 1 }
+                    }
+                    files.append(.init(name: name, bytes: count, modified: times?.modified, created: times?.created,
+                                       identity: times?.cacheKey, digest: digest))
                 } else {
                     skippedEntries += 1
                     incomplete = true
@@ -87,8 +130,21 @@ struct ProjectIndex: Codable {
             }
             children.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             files.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            let changed = previous.flatMap { prior -> Bool? in
+                guard prior.modified != nil else { return nil } // First scan after upgrading an older index.
+                if prior.modified != directoryTimes?.modified || priorChildren.count != children.count || priorFiles.count != files.count {
+                    return true
+                }
+                if children.contains(where: { priorChildren[$0.name] == nil || $0.changedSinceScan == true }) { return true }
+                return files.contains { file in
+                    guard let last = priorFiles[file.name] else { return true }
+                    return file.bytes != last.bytes || file.modified != last.modified || file.identity != last.identity ||
+                        (last.digest != nil && file.digest != nil && last.digest != file.digest)
+                }
+            }
             return ProjectFolder(id: relativePath, name: url.lastPathComponent, bytes: bytes,
-                                 incomplete: incomplete, files: files, children: children)
+                                 incomplete: incomplete || directoryTimes == nil || directoryTimes?.modified != (try? FileTimes(url).modified),
+                                 files: files, children: children, modified: directoryTimes?.modified, created: directoryTimes?.created, changedSinceScan: changed)
         }
     }
 }
@@ -103,6 +159,8 @@ struct ProjectLocations: Identifiable {
     let archive: ProjectFolder?
     let children: [ProjectLocations]
     let total: Int64
+    enum Comparison { case identical, different, unknown }
+    let comparison: Comparison
     var diskBytes: Int64 { (disk?.bytes ?? 0) + (archive?.bytes ?? 0) }
     var incomplete: Bool { work?.incomplete == true || disk?.incomplete == true || archive?.incomplete == true }
 
@@ -125,6 +183,27 @@ struct ProjectLocations: Identifiable {
             for file in location?.files ?? [] { sizes[file.name] = file.bytes ?? 0 }
         }
         total = children.reduce(sizes.values.reduce(0, +)) { $0 + $1.total }
+        guard let work, let disk else { comparison = .different; return }
+        guard !work.incomplete, !disk.incomplete else { comparison = .unknown; return }
+        let copiesByName = Dictionary(uniqueKeysWithValues: disk.files.map { ($0.name, $0) })
+        var result: Comparison = .identical
+        if work.files.count != disk.files.count || children.contains(where: { $0.comparison == .different && ($0.work != nil || $0.disk != nil) }) {
+            comparison = .different
+            return
+        }
+        if children.contains(where: { $0.comparison == .unknown }) { result = .unknown }
+        if !id.isEmpty {
+            if work.modified == nil || disk.modified == nil { result = .unknown }
+            else if work.modified != disk.modified || work.created != disk.created { comparison = .different; return }
+        }
+        for file in work.files {
+            guard let copy = copiesByName[file.name], file.bytes == copy.bytes else { comparison = .different; return }
+            guard let modified = file.modified, let other = copy.modified else { result = .unknown; continue }
+            if modified != other || file.created != copy.created { comparison = .different; return }
+            guard let digest = file.digest, let otherDigest = copy.digest else { result = .unknown; continue }
+            if digest != otherDigest { comparison = .different; return }
+        }
+        comparison = result
     }
 }
 
@@ -186,33 +265,31 @@ enum ProjectStore {
 }
 
 struct ArchiveTotals {
-    var bytesByPath: [String: Int64] = [:]
+    var bytes: Int64 = 0
     var partialPaths: Set<String> = []
 
     init(root: ProjectFolder, selection: ArchiveSelection) {
-        @discardableResult
-        func calculate(_ folder: ProjectFolder, inherited: Bool) -> (bytes: Int64, selected: Bool) {
-            let full = inherited || selection.paths.contains(folder.id)
-            var subtotal: Int64 = 0
-            var anySelected = full
-            for child in folder.children {
-                let result = calculate(child, inherited: full)
-                subtotal += result.bytes
-                anySelected = anySelected || result.selected
-            }
-            // Older archive plans may include individual files. Preserve their accounting.
-            for file in folder.files {
-                let path = folder.id.isEmpty ? file.name : folder.id + "/" + file.name
-                if full || selection.paths.contains(path) {
-                    subtotal += file.bytes ?? 0
-                    anySelected = true
+        for path in selection.roots {
+            let components = path.split(separator: "/")
+            var folder = root
+            var parents: [String] = []
+            for (offset, part) in components.enumerated() {
+                parents.append(folder.id)
+                if let child = folder.children.first(where: { $0.name == part }) {
+                    folder = child
+                    if offset == components.count - 1 {
+                        bytes += child.bytes
+                        partialPaths.formUnion(parents)
+                    }
+                } else {
+                    // Older plans can contain individual files.
+                    if offset == components.count - 1, let file = folder.files.first(where: { $0.name == part }) {
+                        bytes += file.bytes ?? 0
+                        partialPaths.formUnion(parents)
+                    }
+                    break
                 }
             }
-            let total = full ? folder.bytes : min(folder.bytes, subtotal)
-            bytesByPath[folder.id] = total
-            if anySelected && !full { partialPaths.insert(folder.id) }
-            return (total, anySelected)
         }
-        calculate(root, inherited: false)
     }
 }

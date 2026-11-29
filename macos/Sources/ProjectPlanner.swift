@@ -26,8 +26,6 @@ struct ProjectPlanner: View {
     @State private var focus: String?
     @State private var choices = ArchiveSelection()
     @State private var restores = ArchiveSelection()
-    @State private var totals: ArchiveTotals?
-    @State private var restoreTotals: ArchiveTotals?
     @State private var notice: String?
     @State private var readable = false
 
@@ -52,13 +50,15 @@ struct ProjectPlanner: View {
     }
 
     var body: some View {
+        let totals = active.map { ArchiveTotals(root: $0.root, selection: choices) }
+        let restoreTotals = archive.map { ArchiveTotals(root: $0.root, selection: restores) }
         let visible = rows
         let selected = visible.first { $0.id == focus }
         let workFolder = selected == nil ? active?.root : selected?.work
         let archiveFolder = showsArchive ? (selected == nil ? archive?.root : selected?.archive) : nil
         let mirrorFolder = config.phase == .local ? (selected == nil ? mirror?.root : selected?.locations.disk) : nil
         return VStack(alignment: .leading, spacing: 12) {
-            metrics
+            metrics(planned: totals?.bytes ?? 0, returning: restoreTotals?.bytes ?? 0)
             HStack {
                 Toggle("Verberg gearchiveerde folders", isOn: Binding(
                     get: { !showsArchive },
@@ -66,6 +66,10 @@ struct ProjectPlanner: View {
                 ))
                 .toggleStyle(.checkbox)
                 .help("Vink aan om de archiefinhoud te verbergen. De werkmap blijft zichtbaar.")
+                if config.phase == .local, let localScan = active?.scannedAt, let diskScan = mirror?.scannedAt {
+                    Text((online ? "Vergeleken " : "SSD offline · laatst vergeleken ") + min(localScan, diskScan).formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 if let notice { Text(notice).font(.caption).foregroundStyle(.orange) }
                 if config.archiveEnabled {
@@ -84,7 +88,7 @@ struct ProjectPlanner: View {
                     HStack(spacing: 8) {
                         Text("Map").frame(maxWidth: .infinity, alignment: .leading)
                         column("Totaal").help("Unieke bestanden op dit projectpad")
-                        column("Lokaal").help("Bestanden op de interne schijf")
+                        column("Lokaal").help("Bestanden in de actieve werkmap")
                         column("SSD").help("Actieve SSD-kopieën en archief samen")
                         column("Archief").help("Het gearchiveerde deel van de SSD")
                         Text("Archiveer").frame(width: 55)
@@ -100,7 +104,7 @@ struct ProjectPlanner: View {
                                     .font(.callout).foregroundStyle(.secondary).padding()
                             }
                             ForEach(visible) { row in
-                                folderRow(row)
+                                folderRow(row, totals: totals, restoreTotals: restoreTotals)
                                 Divider().padding(.leading, 12)
                             }
                         }
@@ -143,15 +147,13 @@ struct ProjectPlanner: View {
             .disabled(busy || !readable || roots.isEmpty || workPath != config.dataPath)
     }
 
-    private var metrics: some View {
-        let planned = totals?.bytesByPath[""] ?? 0
-        let returning = restoreTotals?.bytesByPath[""] ?? 0
+    private func metrics(planned: Int64, returning: Int64) -> some View {
         let remaining = active.map { max(0, $0.root.bytes - planned) + returning }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 0) {
                 metric("Totaal", library?.total)
                 Divider().frame(height: 36)
-                metric("Lokaal", active.map { config.phase == .ssd ? 0 : $0.root.bytes })
+                metric("Lokaal", active?.root.bytes)
                 Divider().frame(height: 36)
                 metric("SSD", config.phase == .local && mirror == nil ? nil : library?.diskBytes)
                 Divider().frame(height: 36)
@@ -186,7 +188,7 @@ struct ProjectPlanner: View {
         Text(value).lineLimit(1).frame(width: 62, alignment: .trailing)
     }
 
-    private func folderRow(_ row: Row) -> some View {
+    private func folderRow(_ row: Row, totals: ArchiveTotals?, restoreTotals: ArchiveTotals?) -> some View {
         let archivedOnly = row.work == nil && row.locations.disk == nil
         let diskOnly = row.work == nil && row.archive == nil
         let color: Color = archivedOnly ? .red : tint
@@ -203,6 +205,13 @@ struct ProjectPlanner: View {
                     HStack(spacing: 6) {
                         Image(systemName: archivedOnly ? "archivebox.fill" : "folder.fill").foregroundStyle(color)
                         Text(row.name).foregroundStyle(archivedOnly ? Color.red : .primary).lineLimit(1).truncationMode(.middle)
+                        if config.phase == .local && row.work != nil {
+                            comparisonBadge(row.locations)
+                        }
+                        if row.work?.changedSinceScan == true || row.archive?.changedSinceScan == true || row.locations.disk?.changedSinceScan == true {
+                            Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(.blue)
+                                .accessibilityLabel("Gewijzigd sinds vorige scan").help("Deze map of een submap is gewijzigd sinds de vorige scan.")
+                        }
                         if diskOnly { Text("Op SSD").font(.caption2).foregroundStyle(.secondary) }
                         if showsArchive && row.archive != nil {
                             Text(archivedOnly ? "Archief" : "Deels in archief").font(.caption2)
@@ -212,17 +221,17 @@ struct ProjectPlanner: View {
                 }.buttonStyle(.plain)
             }.padding(.leading, CGFloat(min(row.depth, 8)) * 10)
             column((incomplete || (config.phase == .local && mirror == nil) ? "≥ " : "") + size(row.locations.total))
-            column(size(config.phase == .local ? row.work?.bytes ?? 0 : 0))
+            column(size(row.work?.bytes ?? 0))
             column(config.phase == .local && mirror == nil ? "—" : size(row.locations.diskBytes))
             column(size(row.archive?.bytes ?? 0))
-            selectionBox(row.work, restoring: false)
-            if showsArchive && archive != nil { selectionBox(row.archive, restoring: true) }
+            selectionBox(row.work, restoring: false, counts: totals)
+            if showsArchive && archive != nil { selectionBox(row.archive, restoring: true, counts: restoreTotals) }
         }
         .font(.callout).monospacedDigit().padding(.horizontal, 12).frame(height: 34)
         .background(focus == row.id ? color.opacity(0.14) : .clear)
     }
 
-    @ViewBuilder private func selectionBox(_ folder: ProjectFolder?, restoring: Bool) -> some View {
+    @ViewBuilder private func selectionBox(_ folder: ProjectFolder?, restoring: Bool, counts: ArchiveTotals?) -> some View {
         if let folder {
             let plan = restoring ? restores : choices
             let inherited = plan.selectedParent(of: folder.id) != nil
@@ -232,13 +241,22 @@ struct ProjectPlanner: View {
                     folder.id == $0 || folder.id.hasPrefix($0 + "/") || $0.hasPrefix(folder.id + "/")
                 }
             }
-            let counts = restoring ? restoreTotals : totals
             MixedCheckbox(checked: checked, partial: !checked && counts?.partialPaths.contains(folder.id) == true,
                           enabled: readable && !inherited && !busy && !queued,
                           label: (restoring ? "Terugzetten: " : "Archiveren: ") + folder.id) { selected in
                 save(folder.id, restoring: restoring, selected: selected)
             }.frame(width: 55)
         } else { Color.clear.frame(width: 55, height: 1) }
+    }
+
+    @ViewBuilder private func comparisonBadge(_ folder: ProjectLocations) -> some View {
+        let result = mirror == nil ? ProjectLocations.Comparison.unknown : folder.comparison
+        let label = result == .identical ? "Gelijk" : result == .unknown ? "Onbekend" : folder.disk == nil ? "Alleen lokaal" : "Verschilt"
+        let symbol = result == .identical ? "checkmark.circle" : result == .unknown ? "questionmark.circle" : "circle.lefthalf.filled"
+        Label(label, systemImage: symbol)
+            .font(.caption2).foregroundStyle(result == .identical ? tint : Color.secondary)
+            .lineLimit(1).fixedSize()
+            .help((online ? "" : "Volgens de laatste SSD-scan. ") + (result == .identical ? "Bestandsinhoud, mappenstructuur, aanmaak- en wijzigingstijden komen overeen." : label))
     }
 
     private func size(_ bytes: Int64) -> String {
@@ -264,16 +282,10 @@ struct ProjectPlanner: View {
             } else { choices = .init() }
             restores = try ProjectStore.read(ArchiveSelection.self, from: ArchiveSelection.fileURL(for: archiveKey, restoring: true)) ?? .init()
             readable = true
-            recalculate()
         } catch { readable = false; notice = error.localizedDescription }
     }
 
     private var archiveKey: String { config.volumeID + "|" + config.dataPath }
-
-    private func recalculate() {
-        totals = active.map { ArchiveTotals(root: $0.root, selection: choices) }
-        restoreTotals = archive.map { ArchiveTotals(root: $0.root, selection: restores) }
-    }
 
     private func save(_ path: String, restoring: Bool, selected: Bool) {
         do {
@@ -282,7 +294,6 @@ struct ProjectPlanner: View {
                     $0.set(path, selected: selected)
                 }
             if restoring { restores = value } else { choices = value }
-            recalculate()
             notice = nil
         } catch { notice = error.localizedDescription }
     }

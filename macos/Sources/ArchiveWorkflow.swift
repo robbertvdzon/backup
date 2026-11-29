@@ -78,6 +78,7 @@ final class ArchiveWorkflow {
         }
         try directory(source)
         try directory(target)
+        let sourceTimes = try FileTimes(source)
         for child in try fm.contentsOfDirectory(at: source, includingPropertiesForKeys: nil) {
             let out = target.appendingPathComponent(child.lastPathComponent)
             try validate()
@@ -93,6 +94,7 @@ final class ArchiveWorkflow {
                         throw WorkflowError("Er bestaat al een afwijkend bestand op " + out.path + ". Beide kopieën zijn behouden.")
                     }
                     try validate()
+                    try FileTimes(child).apply(to: out.path)
                     try fm.removeItem(at: child)
                 } else {
                     throw WorkflowError("Er bestaat al een afwijkend bestand op " + out.path + ". Beide kopieën zijn behouden.")
@@ -100,6 +102,7 @@ final class ArchiveWorkflow {
             }
         }
         try validate()
+        try sourceTimes.apply(to: target.path)
         guard rmdir(source.path) == 0 else {
             throw WorkflowError("De bronmap is tijdens het verplaatsen veranderd. Probeer opnieuw.")
         }
@@ -124,14 +127,14 @@ final class ArchiveWorkflow {
         }
     }
 
-    func sync() throws {
+    func sync(contentDifferences: Set<String> = []) throws {
         guard config.phase == .local else { throw WorkflowError("Synchroniseren begint na de migratie naar lokaal werken.") }
         try directory(local)
         try validate()
         let localVolume = try local.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
         guard localVolume != config.volumeID else { throw WorkflowError("De werkmap staat nog op de SSD.") }
         try report("Synchroniseren", 0, 0)
-        try ArchiveFiles.sync(local, to: disk, verifyDisk: validate) { done, total in
+        try ArchiveFiles.sync(local, to: disk, contentDifferences: contentDifferences, verifyDisk: validate) { done, total in
             try self.report("Synchroniseren", done, total)
         }
     }

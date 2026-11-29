@@ -125,6 +125,48 @@ struct WorkflowTests {
         let saved = try ProjectStore.read(ArchiveSelection.self, from: rules)!
         precondition(saved.paths == ["a", "b"])
         do { try ArchiveFiles.relative("../fout"); fatalError("Onveilig pad") } catch {}
+        let input = root.appendingPathComponent("tijden-bron")
+        let output = root.appendingPathComponent("tijden-kopie")
+        let project = input.appendingPathComponent("Project")
+        let empty = project.appendingPathComponent("Leeg")
+        let art = project.appendingPathComponent("Ontwerp")
+        try fm.createDirectory(at: empty, withIntermediateDirectories: true)
+        try fm.createDirectory(at: output, withIntermediateDirectories: true)
+        try Data("versie-A".utf8).write(to: art)
+        try fm.createSymbolicLink(atPath: project.appendingPathComponent("Koppeling").path, withDestinationPath: "Ontwerp")
+        let originalDate = Date(timeIntervalSince1970: 1_600_000_000)
+        for url in [empty, art, project] {
+            try fm.setAttributes([.creationDate: originalDate.addingTimeInterval(-86400), .modificationDate: originalDate], ofItemAtPath: url.path)
+        }
+        try ArchiveFiles.sync(input, to: output, exact: true, verifyDisk: {}) { _, _ in }
+        for path in ["Project", "Project/Leeg", "Project/Ontwerp", "Project/Koppeling"] {
+            let from = try FileTimes(input.appendingPathComponent(path))
+            let to = try FileTimes(output.appendingPathComponent(path))
+            precondition(from.modified == to.modified && from.created == to.created)
+        }
+        let original = try ProjectIndex.scan(source: input, verifyContents: true)
+        let replica = try ProjectIndex.scan(source: output, verifyContents: true)
+        let equal = ProjectLocations(work: original.root, disk: replica.root, archive: nil)!
+        precondition(equal.comparison == .identical && equal.children.first?.comparison == .identical)
+        let copyFile = output.appendingPathComponent("Project/Ontwerp")
+        let before = try FileTimes(copyFile)
+        try Data("versie-B".utf8).write(to: copyFile)
+        try before.apply(to: copyFile.path)
+        let altered = try ProjectIndex.scan(source: output, verifyContents: true, previous: replica)
+        precondition(ProjectLocations(work: original.root, disk: altered.root, archive: nil)?.comparison == .different)
+        precondition(altered.root.changedSinceScan == true && altered.root.children.first?.changedSinceScan == true)
+        var differences = Set<String>()
+        original.root.contentDifferences(from: altered.root, into: &differences)
+        precondition(differences == ["Project/Ontwerp"])
+        try ArchiveFiles.sync(input, to: output, contentDifferences: differences, verifyDisk: {}) { _, _ in }
+        let repaired = try ProjectIndex.scan(source: output, verifyContents: true, previous: altered)
+        precondition(ProjectLocations(work: original.root, disk: repaired.root, archive: nil)?.comparison == .identical)
+        let selectionURL = root.appendingPathComponent("heropenen.json")
+        try ProjectStore.write(ArchiveSelection(paths: ["Project/Leeg", "Project/Ontwerp"]), to: selectionURL)
+        let selection = try ProjectStore.read(ArchiveSelection.self, from: selectionURL)!
+        let plan = ArchiveTotals(root: original.root, selection: selection)
+        precondition(plan.partialPaths.contains("Project") && plan.bytes == 8)
+        print("Tijdstempels, inhoudsvergelijking na scan, herstelde wijzigingstijd en gedeeltelijke selectie na heropenen geslaagd.")
         print("GESLAAGD: SSD-move, herstart, restore, migratie, sync, lege mappen, behoud verwijderde SSD-data, onderbreking, hervatten, verouderde migratie en gelijktijdige keuzes.")
     }
 }
