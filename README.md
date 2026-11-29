@@ -20,6 +20,8 @@ bewaart lokaal welke mappen naar het archief kunnen.
   doelstatus onbepaald.
 - **Overzicht** toont de bereikbaarheid van de SSD. Backblaze en Syncthing
   hebben voorlopig de status **onbekend**.
+- De scan telt gebruikersdata. Bekende beheermappen van het volume, zoals
+  Spotlight, de prullenmand en Backblaze-volumemetadata, zijn uitgesloten.
 - Index en keuzes staan in `~/Library/Application Support/WerkmapBackup/`.
   De index heet `ssd-selection-index.json`. Keuzes staan per gekozen
   bronpad in `archive-selection-*.json`. Het venster gebruikt de opgeslagen

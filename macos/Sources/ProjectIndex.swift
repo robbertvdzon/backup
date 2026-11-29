@@ -34,6 +34,10 @@ struct ProjectIndex: Codable {
     private struct Scanner {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]
         var skippedEntries = 0
+        let volumeMetadata: Set<String> = [
+            ".Spotlight-V100", ".Trashes", ".fseventsd", ".TemporaryItems",
+            ".DocumentRevisions-V100", ".DS_Store", ".VolumeIcon.icns", ".bzvol"
+        ]
 
         mutating func folder(_ url: URL, relativePath: String) throws -> ProjectFolder {
             try Task.checkCancellation()
@@ -54,6 +58,7 @@ struct ProjectIndex: Codable {
             var incomplete = false
             for entry in entries {
                 try Task.checkCancellation()
+                if relativePath.isEmpty && volumeMetadata.contains(entry.lastPathComponent) { continue }
                 guard let values = try? entry.resourceValues(forKeys: keys) else {
                     skippedEntries += 1
                     incomplete = true
