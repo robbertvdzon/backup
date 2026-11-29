@@ -320,7 +320,7 @@ final class ArchiveWorkflow {
                 throw WorkflowError("Voor migratie moet ~/data nog een symbolische link naar de SSD-hoofdmap zijn.")
             }
             let inventory = try ArchiveInventory.scan(disk, excludingArchive: true)
-            guard inventory.bytes < 600_000_000_000 else { throw WorkflowError("Archiveer eerst tot minder dan 600 GB overblijft.") }
+            guard inventory.bytes < AppFiles.workLimit else { throw WorkflowError("Archiveer eerst tot minder dan " + AppFiles.limitText + " overblijft.") }
             if !fm.fileExists(atPath: staging.path) {
                 let free = try local.deletingLastPathComponent()
                     .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage ?? 0

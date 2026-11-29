@@ -1,5 +1,7 @@
 import AppKit
+import UserNotifications
 
+#if !ARCHIEF_TESTS
 @main
 enum WorkflowEntryPoint {
     @MainActor static func main() {
@@ -11,6 +13,7 @@ enum WorkflowEntryPoint {
     }
 }
 
+#endif
 
 private struct SSDSnapshot: Codable {
     let volumeID: String
@@ -28,6 +31,8 @@ final class WorkflowWorker {
     private var nextIndex = Date.distantPast
     private var lastWrite = Date.distantPast
 
+    init() { state.busy = false }
+
     func run() {
         let url = AppFiles.directory.appendingPathComponent("worker.lock")
         try? FileManager.default.createDirectory(at: AppFiles.directory, withIntermediateDirectories: true)
@@ -38,32 +43,57 @@ final class WorkflowWorker {
         state.busy = false
         state.phase = "Wacht"
         while true {
-            do { try tick() } catch {
-                state.phase = "Fout"
-                state.detail = error.localizedDescription
-                state.busy = false
-            }
-            state.heartbeat = Date()
-            try? ProjectStore.write(state, to: WorkflowState.url)
+            step()
             Thread.sleep(forTimeInterval: 2)
         }
+    }
+
+    func step() {
+        do { try tick() } catch {
+            state.phase = "Fout"
+            state.detail = error.localizedDescription
+            state.busy = false
+        }
+        state.heartbeat = Date()
+        try? ProjectStore.write(state, to: WorkflowState.url)
+    }
+
+    func simulateMissedWeek() {
+        guard AppFiles.testing, let config = try? WorkflowStore.config(), config.phase == .local,
+              WorkflowStore.disk(for: config) == nil else { return }
+        state.lastSuccess = Date().addingTimeInterval(-8 * 86400)
+        state.lastReminder = nil
+        nextReminderAttempt = .distantPast
+        step()
     }
 
     private func tick() throws {
         let config = try WorkflowStore.config()
         guard config.isConfigured else { state.detail = "Kies eerst een SSD."; return }
+        if state.monitoredVolume != config.volumeID {
+            if state.monitoredVolume != nil { state = WorkflowState() }
+            state.monitoredVolume = config.volumeID
+        }
+        if config.phase == .local {
+            if state.monitoringSince == nil { state.monitoringSince = Date() }
+        }
+        defer {
+            if config.phase == .local && state.reminderDue(at: Date()) { sendReminder() }
+        }
         let disk = WorkflowStore.disk(for: config)
         if disk?.path != lastDisk {
             nextProbe = .distantPast
             nextIndex = .distantPast
             if let disk {
                 if config.phase == .local { try refreshAlias(config: config, disk: disk) }
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-                process.arguments = [Bundle.main.bundleURL.path, "--args", "--show-workflow"]
-                try? process.run()
-                DistributedNotificationCenter.default().post(
-                    name: Notification.Name("nl.robbertvdzon.werkmapbackup.showWorkflow"), object: nil)
+                if !AppFiles.testing {
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                    process.arguments = [Bundle.main.bundleURL.path, "--args", "--show-workflow"]
+                    try? process.run()
+                    DistributedNotificationCenter.default().post(
+                        name: Notification.Name("nl.robbertvdzon.werkmapbackup.showWorkflow"), object: nil)
+                }
 
             }
             lastDisk = disk?.path
@@ -71,12 +101,7 @@ final class WorkflowWorker {
         if disk != nil { state.lastSeenDisk = Date() }
         let requests = (try? FileManager.default.contentsOfDirectory(
             at: WorkflowCommand.directory, includingPropertiesForKeys: nil)) ?? []
-        if let request = requests.filter({ $0.pathExtension == "json" }).sorted(by: { $0.path < $1.path }).first {
-            guard let disk else {
-                state.phase = "Wacht op SSD"
-                state.detail = "De opdracht blijft in de wachtrij."
-                return
-            }
+        if let disk, let request = requests.filter({ $0.pathExtension == "json" }).sorted(by: { $0.path < $1.path }).first {
             try execute(request, config: config, disk: disk)
             nextProbe = state.phase == "Fout" ? Date().addingTimeInterval(60) : .distantPast
             return
@@ -93,7 +118,8 @@ final class WorkflowWorker {
         nextProbe = Date().addingTimeInterval(60)
         guard config.phase == .local else {
             state.phase = disk == nil ? "Wacht op SSD" : "Werken op SSD"
-            state.detail = "Archiveren staat " + (config.archiveEnabled ? "aan." : "uit.")
+            state.detail = disk == nil && !requests.isEmpty ? "Koppel de SSD om de wachtrij uit te voeren." :
+                "Archiveren staat " + (config.archiveEnabled ? "aan." : "uit.")
             if let disk, Date() >= nextIndex { try refreshIndexes(config: config, disk: disk) }
             return
         }
@@ -121,6 +147,10 @@ final class WorkflowWorker {
         guard let disk else {
             state.phase = "Wacht op SSD"
             state.detail = "Achterstand geschat met de laatst bekende SSD-index."
+            if Date() >= nextIndex {
+                try refreshActive(config: config)
+                nextIndex = Date().addingTimeInterval(24 * 3600)
+            }
             return
         }
         let quiet = Date().timeIntervalSince(changedAt) >= 60
@@ -131,8 +161,41 @@ final class WorkflowWorker {
             state.phase = pending.files == 0 ? "Bijgewerkt" : "Wijzigingen verzameld"
             state.detail = pending.files == 0 ? "Werkdata op de SSD is bijgewerkt." : "Synchronisatie volgt na rust of uiterlijk vijf minuten."
         }
-        if pending.files == 0 { pendingSince = nil }
+        if pending.files == 0 {
+            // A completed comparison against the attached disk is also a successful sync check.
+            try WorkflowStore.verify(disk, config: config)
+            state.lastSuccess = Date()
+            state.lastReminder = nil
+            pendingSince = nil
+        }
         if Date() >= nextIndex { try refreshIndexes(config: config, disk: disk) }
+    }
+
+    private var nextReminderAttempt = Date.distantPast
+
+    private func sendReminder() {
+        guard Date() >= nextReminderAttempt else { return }
+        nextReminderAttempt = Date().addingTimeInterval(3600)
+
+#if ARCHIEF_TESTS
+        state.lastReminder = Date()
+#else
+        let content = UNMutableNotificationContent()
+        content.title = (AppFiles.testing ? "Testomgeving · " : "") + "Werkmap al een week niet gesynchroniseerd"
+        content.body = "Koppel de SSD en controleer de synchronisatie in Archief."
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: AppFiles.testing ? "archief.test.sync-week" : "archief.sync-week", content: content, trigger: nil)
+        // The worker owns state on this thread. Record only successfully submitted notifications.
+        let result = DispatchSemaphore(value: 0)
+        let success = DispatchSemaphore(value: 0)
+        UNUserNotificationCenter.current().add(request) { error in
+            if error == nil { success.signal() }
+            result.signal()
+        }
+        if result.wait(timeout: .now() + 5) == .success, success.wait(timeout: .now()) == .success {
+            state.lastReminder = Date()
+        }
+#endif
     }
 
     private func refreshAlias(config: WorkflowConfig, disk: URL) throws {
@@ -205,10 +268,12 @@ final class WorkflowWorker {
                     try clearChoices(command.paths, source: current.dataPath)
                 case .restore:
                     try engine.restore(paths: command.paths, id: command.id)
-                    try clearChoices(command.paths, source: current.dataPath)
+                    try clearChoices(command.paths, source: current.volumeID + "|" + current.dataPath, restoring: true)
                 case .migrate:
                     let updated = try engine.migrate(id: command.id)
                     try ProjectStore.write(updated, to: WorkflowConfig.url)
+                    state.monitoringSince = Date()
+                    state.lastSuccess = Date()
                 case .scan: break
                 }
                 try refreshIndexes(config: try WorkflowStore.config(), disk: disk)
@@ -241,25 +306,40 @@ final class WorkflowWorker {
         try writeState()
     }
 
-    private func clearChoices(_ paths: [String], source: String) throws {
-        _ = try ProjectStore.update(ArchiveSelection.self, at: ArchiveSelection.fileURL(for: source), fallback: .init()) {
+    private func clearChoices(_ paths: [String], source: String, restoring: Bool = false) throws {
+        _ = try ProjectStore.update(ArchiveSelection.self, at: ArchiveSelection.fileURL(for: source, restoring: restoring), fallback: .init()) {
             $0.paths = $0.paths.filter { selected in
                 !paths.contains { selected == $0 || selected.hasPrefix($0 + "/") }
             }
         }
     }
 
+    private func refreshActive(config: WorkflowConfig, disk: URL? = nil) throws {
+        var active = try ProjectIndex.scan(source: URL(fileURLWithPath: config.dataPath), excluding: ["archief"])
+        active.volumeID = config.volumeID
+        if let disk { try WorkflowStore.verify(disk, config: config) }
+        try ProjectStore.write(active, to: WorkflowStore.activeIndex)
+        try ProjectStore.write(active, to: ProjectIndex.cacheURL)
+    }
+
     private func refreshIndexes(config: WorkflowConfig, disk: URL) throws {
+        try WorkflowStore.verify(disk, config: config)
         let source = URL(fileURLWithPath: config.dataPath)
         if config.phase == .ssd && source.resolvingSymlinksInPath().standardizedFileURL.path != disk.standardizedFileURL.path {
             throw WorkflowError("~/data verwijst niet naar de ingestelde SSD.")
         }
-        let active = try ProjectIndex.scan(source: source, excluding: ["archief"])
-        try ProjectStore.write(active, to: WorkflowStore.activeIndex)
-        try ProjectStore.write(active, to: ProjectIndex.cacheURL)
+        try refreshActive(config: config, disk: disk)
         let archive = disk.appendingPathComponent("archief")
         if FileManager.default.fileExists(atPath: archive.path) {
-            try ProjectStore.write(ProjectIndex.scan(source: archive), to: WorkflowStore.archiveIndex)
+            var catalog = try ProjectIndex.scan(source: archive)
+            catalog.volumeID = config.volumeID
+            try WorkflowStore.verify(disk, config: config)
+            try ProjectStore.write(catalog, to: WorkflowStore.archiveIndex)
+        } else {
+            try WorkflowStore.verify(disk, config: config)
+            if FileManager.default.fileExists(atPath: WorkflowStore.archiveIndex.path) {
+                try FileManager.default.removeItem(at: WorkflowStore.archiveIndex)
+            }
         }
         nextIndex = Date().addingTimeInterval(24 * 3600)
     }

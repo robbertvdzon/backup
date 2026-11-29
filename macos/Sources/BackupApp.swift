@@ -1,4 +1,5 @@
 import AppKit
+import UserNotifications
 import ServiceManagement
 import SwiftUI
 
@@ -6,7 +7,7 @@ struct BackupApp: App {
     @NSApplicationDelegateAdaptor(BackupAppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        Window("Werkmap-back-up", id: "backup") {
+        Window(AppFiles.testing ? "Archief · Testomgeving" : "Archief", id: "backup") {
             SelectionApp()
         }
         .defaultSize(width: 1140, height: 720)
@@ -18,12 +19,15 @@ struct BackupApp: App {
 }
 
 @MainActor
-final class BackupAppDelegate: NSObject, NSApplicationDelegate {
+final class BackupAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .sound] }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         if CommandLine.arguments.contains("--agent") {
             NSApp.terminate(nil)
             return
         }
+        UNUserNotificationCenter.current().delegate = self
         if let iconURL = Bundle.main.url(forResource: "WerkmapBackup", withExtension: "icns"),
            let icon = NSImage(contentsOf: iconURL) {
             NSApp.applicationIconImage = icon
@@ -77,51 +81,36 @@ final class LegacyAgent: ObservableObject {
 
 struct SelectionApp: View {
     @StateObject private var legacy = LegacyAgent()
-    @State private var page = CommandLine.arguments.contains("--show-workflow") ? "workflow" : "selection"
+    @State private var ready = false
+    @State private var issue: String?
+    @State private var generation = UUID()
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 18) {
-                Text("Werkmap-back-up").font(.headline)
-                Picker("Scherm", selection: $page) {
-                    Text("Overzicht").tag("overview")
-                    Text("Archiefselectie").tag("selection")
-                    Text("Archief beheren").tag("workflow")
+            if let warning = legacy.warning ?? issue { Text(warning).padding().foregroundStyle(.orange) }
+            if ready {
+                WorkflowView {
+                    ready = false
+                    Task {
+                        do { try await TestRunner.shared.reset(); generation = UUID() }
+                        catch { issue = error.localizedDescription }
+                        ready = true
+                    }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 400)
-                Spacer()
-
-            }
-            .padding(.horizontal, 24).padding(.vertical, 12)
-            Divider()
-            if let warning = legacy.warning {
-                Text(warning).font(.callout).foregroundStyle(.orange).padding(12)
-            }
-            if legacy.checked {
-                if page == "workflow" { WorkflowView() }
-                else { ProjectPlanner(showOverview: page == "overview") }
-            } else {
-                ProgressView("Selectieversie voorbereiden…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .id(generation)
+            } else if issue == nil {
+                ProgressView("Mappen voorbereiden…")
             }
         }
-        .frame(minWidth: 980, minHeight: 540)
+        .frame(minWidth: 940, maxWidth: .infinity, minHeight: 550, maxHeight: .infinity)
         .task {
-            legacy.stop()
-            // Older saved window frames can predate the file inspector.
-            if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "backup" }) {
-                window.contentMinSize = NSSize(width: 980, height: 540)
-                let current = window.contentLayoutRect.size
-                if current.width < 980 || current.height < 540 {
-                    window.setContentSize(NSSize(width: max(980, current.width), height: max(540, current.height)))
-                }
-            }
+            do {
+                if AppFiles.testing { try TestRunner.shared.start() } else { legacy.stop() }
+                ready = true
+            } catch { issue = error.localizedDescription }
         }
         .onReceive(DistributedNotificationCenter.default().publisher(for: Notification.Name("nl.robbertvdzon.werkmapbackup.showWorkflow"))) { _ in
-            page = "workflow"
-            NSApp.activate(ignoringOtherApps: true)
+            if !AppFiles.testing { NSApp.activate(ignoringOtherApps: true) }
         }
     }
 }

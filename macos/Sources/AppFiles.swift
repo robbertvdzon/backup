@@ -1,9 +1,20 @@
 import Foundation
 
 enum AppFiles {
-    static let directory = FileManager.default.homeDirectoryForCurrentUser
+    static let productionDirectory = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/WerkmapBackup", isDirectory: true)
-    static let source = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("data").path
+    static let testing = CommandLine.arguments.contains("--testomgeving") ||
+        (Bundle.main.object(forInfoDictionaryKey: "ArchiefStartsInTestEnvironment") as? Bool == true)
+#if ARCHIEF_TESTS
+    static let testRoot = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ARCHIEF_FIXTURE_PARENT"]!)
+        .resolvingSymlinksInPath().appendingPathComponent("Archief Testomgeving")
+#else
+    static let testRoot = productionDirectory.deletingLastPathComponent().appendingPathComponent("Archief Testomgeving", isDirectory: true)
+#endif
+    static let directory = testing ? testRoot.appendingPathComponent("Status") : productionDirectory
+    static let workLimit: Int64 = testing ? 600_000 : 600_000_000_000
+    static let limitText = testing ? "600 kB" : "600 GB"
+    static let source = testing ? testRoot.appendingPathComponent("data").path : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("data").path
 
     static var buildDescription: String {
         let bundle = Bundle.main

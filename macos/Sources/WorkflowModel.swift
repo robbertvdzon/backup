@@ -22,6 +22,15 @@ struct WorkflowState: Codable {
     var doneFiles = 0
     var totalFiles = 0
     var lastSuccess: Date?
+    var monitoringSince: Date?
+    var lastReminder: Date?
+    var monitoredVolume: String?
+
+    func reminderDue(at now: Date) -> Bool {
+        guard let baseline = lastSuccess ?? monitoringSince,
+              now.timeIntervalSince(baseline) >= 7 * 86400 else { return false }
+        return lastReminder.map { now.timeIntervalSince($0) >= 86400 } ?? true
+    }
     var lastSeenDisk: Date?
     var heartbeat = Date()
     var busy = false
@@ -100,8 +109,18 @@ enum WorkflowStore {
         return try action()
     }
 
+    static func queued() -> [WorkflowCommand] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: WorkflowCommand.directory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" }.sorted { $0.path < $1.path }.compactMap {
+            try? ProjectStore.read(WorkflowCommand.self, from: $0)
+        }
+    }
+
     static func disk(for config: WorkflowConfig) -> URL? {
         guard config.isConfigured else { return nil }
+        if AppFiles.testing {
+            return (try? TestWorkspace.validate(config)) == nil ? nil : TestWorkspace.disk
+        }
         return FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeUUIDStringKey])?
             .first { url in
                 (try? url.resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString == config.volumeID
@@ -109,6 +128,13 @@ enum WorkflowStore {
     }
 
     static func verify(_ root: URL, config: WorkflowConfig) throws {
+        if AppFiles.testing {
+            guard root.standardizedFileURL.path == TestWorkspace.disk.standardizedFileURL.path else {
+                throw WorkflowError("Onbekende testschijf.")
+            }
+            try TestWorkspace.validate(config)
+            return
+        }
         let values = try URL(fileURLWithPath: root.path).resourceValues(forKeys: [.volumeUUIDStringKey, .isVolumeKey])
         guard values.isVolume == true, values.volumeUUIDString == config.volumeID else {
             throw WorkflowError("De ingestelde SSD is niet beschikbaar.")

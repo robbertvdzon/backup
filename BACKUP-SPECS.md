@@ -1,6 +1,6 @@
 # Werkmap, SSD en archief
 
-Bijgewerkt op 29 november 2026. De lokale ontwikkelversie is 0.9.0.
+Bijgewerkt op 29 november 2026. De lokale ontwikkelversie is 0.10.0.
 De versie op Karens Mac en de bestaande download worden afzonderlijk bijgewerkt.
 
 ## Fasen
@@ -25,7 +25,7 @@ viewer heeft zoom en een terugknop.
 
 ### Archiveren op de SSD
 
-In **Archief beheren → Instellingen** kiest Robbert de hoofdmap van de SSD.
+In **Instellingen** kiest Robbert de hoofdmap van de SSD.
 De volume-UUID is de identiteit. Start het achtergrondproces en schakel
 archiveren in. **Archiveer selectie** voert daarna de gemarkeerde mappen uit,
 na bevestiging met het verzoek de betrokken projecten te sluiten.
@@ -123,10 +123,26 @@ voor die mappen verwijderd.
 
 ## Status, sessies en herstel na fouten
 
-**Archief beheren** heeft filters voor werkdata, archief en alles. De
+Het mappenscherm heeft filters voor werkdata, archief en alles. De
 lijst gebruikt opgeslagen indices. **Index vernieuwen** vraagt een
 actuele scan aan. Het statusscherm toont de lopende fase, voortgang,
 achterstand en laatste geslaagde synchronisatie.
+
+Ook offline toont het mappenscherm de opgeslagen inhoud en bestandsnamen.
+Selecties voor archiveren en terugzetten blijven elk apart bewaard.
+Een bevestigde opdracht blijft in de lokale wachtrij tot de juiste SSD is
+gekoppeld. Onder **Activiteit** zijn de geplande opdrachten te zien.
+
+Tijdens lokaal werken houdt de worker de laatste geslaagde sync bij.
+Een volledige vergelijking die nul achterstand vindt op de juiste SSD telt
+mee. Zonder eerdere sync geldt het begin van de bewaking als uitgangspunt.
+Vanaf zeven dagen toont de app een waarschuwing en stuurt de worker maximaal
+eenmaal per 24 uur een macOS-melding, met toestemming voor meldingen.
+
+De aparte testomgeving gebruikt dezelfde worker en bestandsbewerkingen met
+een SSD-map, eigen index, instellingen en wachtrij. Loskoppelen maakt het
+gesimuleerde mountpad onbereikbaar. De ruimtegrens is in deze omgeving
+600 kB. Begin opnieuw verwijdert uitsluitend de gemarkeerde oefenomgeving.
 
 **Activiteit** toont recente uitvoeringen en hun log. Opdrachten, sessies,
 journalen en status staan in

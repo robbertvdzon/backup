@@ -1,258 +1,235 @@
 import AppKit
 import ServiceManagement
 import SwiftUI
+import UserNotifications
 
 struct WorkflowView: View {
-    private struct Row: Identifiable {
-        let folder: ProjectFolder
-        let depth: Int
-        let archived: Bool
-        var id: String { (archived ? "archive/" : "active/") + folder.id }
-    }
-
+    let reset: () -> Void
+    private enum Panel: String, Identifiable { case activity = "Activiteit", settings = "Instellingen"; var id: Self { self } }
+    @State private var panel: Panel?
     @State private var config = WorkflowConfig()
     @State private var state = WorkflowState()
     @State private var active: ProjectIndex?
     @State private var archive: ProjectIndex?
     @State private var sessions: [WorkflowSession] = []
+    @State private var requests: [WorkflowCommand] = []
     @State private var selectedSession: UUID?
-    @State private var selectedPaths: Set<String> = []
-    @State private var expanded: Set<String> = []
-    @State private var filter = "active"
-    @State private var tab = "files"
+    @State private var online = false
     @State private var notice: String?
+    @State private var migrateAfterDismiss = false
     @State private var confirmation: WorkflowCommand.Kind?
+    @State private var paths: [String] = []
+    @State private var confirmReset = false
     @State private var serviceStatus = SMAppService.Status.notRegistered
-    @State private var indexDates: [String: Date] = [:]
-
-    private var service: SMAppService {
-        .agent(plistName: "nl.robbertvdzon.werkmapbackup.workflow.plist")
+    @State private var notificationStatus = UNAuthorizationStatus.notDetermined
+    @State private var indexDates: [URL: Date] = [:]
+    @State private var initialLoad = true
+    @State private var scanning = false
+    @AppStorage("selectionSourcePath") private var planningPath = AppFiles.source
+    private var service: SMAppService { .agent(plistName: "nl.robbertvdzon.werkmapbackup.workflow.plist") }
+    private var runnerActive: Bool { AppFiles.testing || serviceStatus == .enabled }
+    private var phase: String {
+        config.phase == .local ? "Lokaal werken" : config.archiveEnabled ? "Archiveren op SSD" : "Selectie voorbereiden"
+    }
+    private var overdue: Bool {
+        guard config.phase == .local, let date = state.lastSuccess ?? state.monitoringSince else { return false }
+        return Date().timeIntervalSince(date) >= 7 * 86400
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Archief beheren").font(.title2.bold())
-                    Text(config.phase == .ssd ? "Fase 1 · Werken op de SSD" : "Fase 2 · Werken vanaf de interne schijf")
-                        .font(.callout).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 12) {
+                Image(systemName: "archivebox.fill").font(.system(size: 25)).foregroundStyle(.teal)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Archief").font(.system(size: 27, weight: .semibold))
+                    Text((AppFiles.testing ? "Testomgeving · " : "") + phase).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Picker("Weergave", selection: $tab) {
-                    Text("Mappen").tag("files")
-                    Text("Activiteit").tag("activity")
-                    Text("Instellingen").tag("settings")
+                if AppFiles.testing {
+                    Toggle("Test-SSD gekoppeld", isOn: Binding(get: { online }, set: { _ in
+                        do { try TestWorkspace.toggleDisk(); online = WorkflowStore.disk(for: config) != nil }
+                        catch { notice = error.localizedDescription }
+                    })).toggleStyle(.switch).disabled(state.busy)
                 }
-                .pickerStyle(.segmented).frame(width: 300)
+                Button { panel = .activity } label: { Label("Activiteit", systemImage: "waveform.path.ecg") }
+                Button { panel = .settings } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Instellingen").help("Instellingen")
             }
-            status
-            if tab == "settings" {
-                settings
-            } else if tab == "activity" {
-                activity
-            } else {
-                files
+            ProjectPlanner(active: active, archive: archive, config: config, busy: state.busy || initialLoad || scanning,
+                           online: online, requests: requests) { kind, selected in
+                paths = selected
+                confirmation = kind
             }
-            if let notice { Text(notice).font(.callout).foregroundStyle(.orange).textSelection(.enabled) }
-            Text(AppFiles.buildDescription).font(.caption).foregroundStyle(.secondary)
+            if !requests.isEmpty && !online {
+                Label("Koppel de SSD om de wachtrij uit te voeren · \(requests.count) opdracht(en)", systemImage: "externaldrive.badge.exclamationmark")
+                    .font(.callout.weight(.medium)).foregroundStyle(.orange)
+            }
+            if overdue {
+                Label("De werkmap is al een week niet gesynchroniseerd. Controleer de SSD.", systemImage: "clock.badge.exclamationmark")
+                    .foregroundStyle(.orange)
+            }
+            if let notice {
+                HStack {
+                    Text(notice).textSelection(.enabled)
+                    Spacer()
+                    Button { self.notice = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                }.font(.callout)
+            }
+            HStack {
+                Button { panel = .activity } label: {
+                    HStack(spacing: 6) {
+                        Circle().fill(online ? Color.teal : Color.secondary).frame(width: 7, height: 7)
+                        Text(!config.isConfigured ? "SSD nog niet ingesteld" : online ? "SSD gekoppeld" : "SSD losgekoppeld")
+                        if state.busy || scanning { ProgressView().controlSize(.mini) }
+                        if state.busy { Text("· " + state.phase) }
+                        else if config.phase == .local { Text("· " + size(state.pendingBytes) + " te kopiëren") }
+                    }
+                }.buttonStyle(.plain)
+                if !online, let catalog = archive ?? active {
+                    Text("· Index van " + catalog.scannedAt.formatted(date: .abbreviated, time: .shortened)).lineLimit(1)
+                }
+                if !requests.isEmpty { Text("· Wachtrij (\(requests.count))") }
+                Spacer()
+                Button { scan() } label: { Label("Vernieuw index", systemImage: "arrow.clockwise") }
+                    .disabled(state.busy || scanning || (config.isConfigured && !online && config.phase == .ssd))
+                Text(AppFiles.buildDescription).font(.caption2)
+            }.font(.caption).foregroundStyle(.secondary)
         }
-        .padding(24)
+        .padding(20)
+        .sheet(item: $panel, onDismiss: {
+            if migrateAfterDismiss { migrateAfterDismiss = false; confirmation = .migrate }
+        }) { item in
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text(item.rawValue).font(.title2.bold())
+                    Spacer()
+                    Button("Gereed") { panel = nil }.keyboardShortcut(.cancelAction)
+                }
+                if item == .settings { settings } else { status; activity }
+                if let notice { Text(notice).font(.callout).foregroundStyle(.secondary) }
+            }.padding(22).frame(width: 660, height: 520)
+            .alert("Testomgeving opnieuw beginnen?", isPresented: $confirmReset) {
+                Button("Annuleer", role: .cancel) {}
+                Button("Begin opnieuw", role: .destructive) { panel = nil; reset() }
+            } message: { Text("De testbestanden, keuzes en opdrachten in de testomgeving worden vervangen door de oorspronkelijke voorbeelden.") }
+        }
+        .alert(confirmation == .migrate ? "Overgaan naar lokaal werken?" : confirmation == .restore ? "Selectie terugzetten?" : "Selectie archiveren?", isPresented: Binding(
+            get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
+        )) {
+            Button("Annuleer", role: .cancel) {}
+            Button(online ? "Start" : "Zet in wachtrij") {
+                if let kind = confirmation { enqueue(kind, paths: paths) }
+                confirmation = nil
+            }
+        } message: {
+            if !online { Text("Koppel de SSD om deze opdracht uit te voeren. De opdracht blijft bewaard als je Archief sluit. Sluit de betrokken projecten voordat je de SSD koppelt.") }
+            else if confirmation == .migrate { Text("Sluit de projecten. Archief kopieert de actieve bestanden naar de lokale werkmap en controleert ze vóór het omschakelen.") }
+            else { Text("Sluit de geselecteerde projecten. " + (confirmation == .restore ? "De mappen gaan terug naar de werkmap." : "De mappen verhuizen naar het archief op de SSD.")) }
+        }
         .task {
             while !Task.isCancelled {
                 await refresh()
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
         }
-        .alert("Bewerking bevestigen", isPresented: Binding(
-            get: { confirmation != nil },
-            set: { if !$0 { confirmation = nil } }
-        )) {
-            Button("Annuleer", role: .cancel) { confirmation = nil }
-            Button(confirmation == .migrate ? "Start migratie" : confirmation == .restore ? "Herstel selectie" : "Archiveer selectie") {
-                guard let action = confirmation else { return }
-                confirmation = nil
-                start(action)
-            }
-        } message: {
-            Text(confirmationMessage)
-        }
     }
 
     private var status: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                if state.busy { ProgressView().controlSize(.small) }
-                Text(state.phase).font(.headline)
-                Spacer()
-                Text(WorkflowStore.disk(for: config) == nil ? "SSD niet beschikbaar" : "SSD aangesloten")
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            Text(state.phase).font(.headline)
+            if !state.detail.isEmpty { Text(state.detail) }
+            if state.busy, state.totalFiles > 0 { ProgressView(value: Double(state.doneFiles), total: Double(state.totalFiles)) }
+            if config.phase == .local {
+                Text("Nog te kopiëren: \(state.pendingFiles) onderdelen · " + size(state.pendingBytes))
+                Text("Laatste geslaagde synchronisatie: " + (state.lastSuccess?.formatted() ?? "nog geen"))
+                Button("Synchroniseer nu") { enqueue(.sync) }.disabled(state.busy || !online || !runnerActive)
             }
-            if !state.detail.isEmpty { Text(state.detail).font(.callout).textSelection(.enabled) }
-            if state.busy && state.totalFiles > 0 {
-                ProgressView(value: Double(state.doneFiles), total: Double(state.totalFiles))
-                Text("\(state.doneFiles) van \(state.totalFiles) onderdelen").font(.caption)
+            ForEach(requests) { item in
+                Text("Wachtrij · " + title(item.kind) + " " + item.paths.joined(separator: ", ")).lineLimit(2)
             }
-            HStack {
-                Text("Nog naar SSD: \(state.pendingFiles) onderdelen · \(size(state.pendingBytes))")
-                Spacer()
-                Text("Laatste geslaagde sync: " + (state.lastSuccess?.formatted(date: .abbreviated, time: .shortened) ?? "onbekend"))
-            }
-            .font(.caption).foregroundStyle(.secondary)
-            if serviceStatus != .enabled {
-                Button(serviceStatus == .requiresApproval ? "Keur achtergrondproces goed" : "Start achtergrondproces") { activate() }
-                    .disabled(!config.isConfigured)
-            } else if Date().timeIntervalSince(state.heartbeat) > 180 {
-                Text("Het achtergrondproces heeft langer dan drie minuten geen status gemeld. Bekijk Activiteit.")
-                    .font(.caption).foregroundStyle(.orange)
-                Button("Herstart achtergrondproces") {
-                    do {
-                        try service.unregister()
-                        try service.register()
-                        serviceStatus = service.status
-                    } catch { notice = error.localizedDescription }
-                }
-            }
-        }
-        .padding(16)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+            Text("Backblaze en Syncthing · status onbekend").foregroundStyle(.secondary)
+        }.font(.callout)
+    }
+
+    private func title(_ kind: WorkflowCommand.Kind) -> String {
+        switch kind { case .sync: return "Synchroniseren"; case .scan: return "Index vernieuwen"
+        case .archive: return "Archiveren"; case .restore: return "Terugzetten"; case .migrate: return "Overgaan naar lokaal werken" }
     }
 
     private var settings: some View {
         Form {
-            LabeledContent("SSD", value: config.diskHint.isEmpty ? "Nog niet gekozen" : config.diskHint)
-            Button("Kies SSD…") { chooseDisk() }.disabled(state.busy)
-            LabeledContent("Actieve data", value: config.dataPath)
-            LabeledContent("SSD-toegang na migratie", value: config.aliasPath)
-            Toggle("Archiveren inschakelen", isOn: Binding(
-                get: { config.archiveEnabled },
-                set: { enabled in
-                    var changed = config
-                    changed.archiveEnabled = enabled
-                    saveConfig(changed)
-                }
-            ))
-            .disabled(state.busy || !config.isConfigured)
-            Text("Selecties worden pas uitgevoerd via Archiveer selectie. Sluit de geselecteerde projecten vóór archiveren, herstellen of de migratie.")
-                .font(.caption).foregroundStyle(.secondary)
-            if config.phase == .ssd {
-                Button("Overgang naar lokaal werken…") { confirmation = .migrate }
-                    .disabled(state.busy || !config.archiveEnabled || serviceStatus != .enabled)
-                Text("De app maakt ~/externeSSD als koppeling naar de SSD en vervangt de huidige ~/data-koppeling door een gecontroleerde lokale kopie. Minder dan 600 GB en voldoende interne ruimte zijn vereist.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if config.phase == .local {
-                Text("Iedere minuut controleren op wijzigingen. Na een minuut rust synchroniseren, bij voortdurend werken uiterlijk iedere vijf minuten. De SSD wordt aan de volume-ID herkend.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Button("Stop achtergrondproces") {
-                do { try service.unregister(); serviceStatus = service.status }
-                catch { notice = error.localizedDescription }
-            }
-            .disabled(state.busy || serviceStatus == .notRegistered)
-        }
-        .formStyle(.grouped)
-    }
-
-    private var files: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Picker("Toon", selection: $filter) {
-                    Text("Werkdata").tag("active")
-                    Text("Archief").tag("archive")
-                    Text("Alles").tag("all")
-                }
-                .pickerStyle(.segmented).frame(width: 320)
-                .onChange(of: filter) { _ in selectedPaths = [] }
-                Spacer()
-                Button("Index vernieuwen") { enqueue(.scan) }.disabled(state.busy || serviceStatus != .enabled)
-                if config.phase == .local {
-                    Button("Synchroniseer nu") { enqueue(.sync) }.disabled(state.busy || serviceStatus != .enabled)
-                }
-            }
-            List {
-                ForEach(rows) { row in
-                    HStack(spacing: 9) {
-                        if !row.folder.children.isEmpty {
-                            Button {
-                                if !expanded.insert(row.id).inserted { expanded.remove(row.id) }
-                            } label: {
-                                Image(systemName: expanded.contains(row.id) ? "chevron.down" : "chevron.right")
-                                    .font(.caption).frame(width: 14)
-                            }
-                            .buttonStyle(.plain)
-                        } else {
-                            Color.clear.frame(width: 14)
+            Section("Werkplek") {
+                LabeledContent("Fase", value: phase)
+                LabeledContent(AppFiles.testing ? "Test-SSD" : "SSD", value: config.diskHint.isEmpty ? "Nog niet gekozen" : config.diskHint)
+                if !AppFiles.testing && !config.isConfigured {
+                    Button("Kies map voor archiefselectie…") {
+                        let picker = NSOpenPanel()
+                        picker.canChooseFiles = false
+                        picker.canChooseDirectories = true
+                        if picker.runModal() == .OK, let url = picker.url {
+                            planningPath = url.path
+                            active = nil
+                            scan()
                         }
-                        Toggle(row.folder.name, isOn: Binding(
-                            get: { selectedPaths.contains(row.id) },
-                            set: { checked in
-                                if checked { selectedPaths.insert(row.id) } else { selectedPaths.remove(row.id) }
-                            }
-                        ))
-                        .toggleStyle(.checkbox)
-                        .disabled(state.busy)
-                        Spacer()
-                        Text(row.archived ? "Archief" : "Werkdata").font(.caption).foregroundStyle(.secondary)
-                        Text(size(row.folder.bytes)).monospacedDigit().frame(width: 95, alignment: .trailing)
-                    }
-                    .padding(.leading, CGFloat(min(row.depth, 10)) * 12)
-                    .help(row.folder.id)
+                    }.disabled(scanning)
+                }
+                if !AppFiles.testing { Button("Kies SSD…") { chooseDisk() }.disabled(state.busy || !requests.isEmpty || config.phase == .local) }
+                if !runnerActive { Button(serviceStatus == .requiresApproval ? "Keur achtergrondproces goed…" : "Start achtergrondproces") { activate() }.disabled(!config.isConfigured) }
+                Toggle("Archiveren inschakelen", isOn: Binding(get: { config.archiveEnabled }, set: { enabled in
+                    var changed = config; changed.archiveEnabled = enabled; saveConfig(changed)
+                })).disabled(state.busy || !config.isConfigured || !requests.isEmpty || config.phase == .local)
+                if config.phase == .ssd {
+                    Button("Overgang naar lokaal werken…") {
+                        paths = []
+                        migrateAfterDismiss = true
+                        panel = nil
+                    }.disabled(!runnerActive || state.busy || !online || !config.archiveEnabled || !requests.isEmpty)
+                }
+                if !AppFiles.testing && runnerActive {
+                    Button("Stop achtergrondproces") {
+                        do { try service.unregister(); serviceStatus = service.status } catch { notice = error.localizedDescription }
+                    }.disabled(state.busy || !requests.isEmpty)
                 }
             }
-            .listStyle(.inset)
-            HStack {
-                Button("Archiveer selectie…") { confirmation = .archive }
-                    .disabled(!canArchive)
-                Button("Herstel selectie…") { confirmation = .restore }
-                    .disabled(!canRestore)
-                Spacer()
-                Text("De index blijft beschikbaar zonder SSD.").font(.caption).foregroundStyle(.secondary)
+            Section("Synchronisatiemeldingen") {
+                Text("Na zeven dagen zonder geslaagde synchronisatie krijg je dagelijks een herinnering totdat de werkmap weer bij is.")
+                if notificationStatus == .authorized { Label("Mac-meldingen toegestaan", systemImage: "bell.fill") }
+                else if notificationStatus == .denied {
+                    Button("Open meldingsinstellingen van macOS") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") { NSWorkspace.shared.open(url) }
+                    }
+                } else { Button("Sta meldingen toe…") { requestNotifications() } }
             }
-        }
-    }
-
-    private var rows: [Row] {
-        var result: [Row] = []
-        func add(_ items: [ProjectFolder], depth: Int, archived: Bool) {
-            for folder in items where archived || folder.id != "archief" {
-                let row = Row(folder: folder, depth: depth, archived: archived)
-                result.append(row)
-                if expanded.contains(row.id) { add(folder.children, depth: depth + 1, archived: archived) }
+            Section("Testomgeving") {
+                if AppFiles.testing {
+                    Button("Toon testwerkmap in Finder") { NSWorkspace.shared.open(TestWorkspace.local) }
+                        .disabled(config.phase == .ssd && !online)
+                    if config.phase == .local {
+                        Button("Simuleer acht dagen zonder sync") {
+                            TestRunner.shared.simulateMissedWeek()
+                            panel = nil
+                        }.disabled(online || state.busy)
+                    }
+                    Button("Begin opnieuw…") { confirmReset = true }.disabled(state.busy || scanning)
+                } else {
+                    Button("Open testomgeving") {
+                        let setup = NSWorkspace.OpenConfiguration()
+                        setup.createsNewApplicationInstance = true
+                        setup.arguments = ["--testomgeving"]
+                        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: setup) { _, error in
+                            if let error { DispatchQueue.main.async { notice = error.localizedDescription } }
+                        }
+                    }
+                }
             }
-        }
-        if filter != "archive" { add(active?.root.children ?? [], depth: 0, archived: false) }
-        if filter != "active" { add(archive?.root.children ?? [], depth: 0, archived: true) }
-        return result
+        }.formStyle(.grouped)
     }
-
-    private var canArchive: Bool {
-        !state.busy && config.archiveEnabled && serviceStatus == .enabled &&
-            !selectedPaths.isEmpty && selectedPaths.allSatisfy { $0.hasPrefix("active/") }
-    }
-
-    private var canRestore: Bool {
-        !state.busy && config.archiveEnabled && serviceStatus == .enabled &&
-            !selectedPaths.isEmpty && selectedPaths.allSatisfy { $0.hasPrefix("archive/") }
-    }
-
-    private var confirmationMessage: String {
-        if confirmation == .migrate {
-            return "Sluit alle projecten. De app kopieert de actieve SSD-data naar de interne schijf, controleert de inhoud en schakelt daarna ~/data om. De archiefmap blijft op de SSD."
-        }
-        if confirmation == .restore {
-            return "Sluit de gekozen projecten. De SSD-mappen worden teruggezet naar hun actieve paden en bij lokaal werken ook naar de interne schijf gekopieerd."
-        }
-        return config.phase == .ssd ?
-            "Sluit de gekozen projecten. De geselecteerde mappen worden op hetzelfde SSD-volume naar archief verplaatst." :
-            "Sluit de gekozen projecten. Na bijwerken en inhoudscontrole verhuist de SSD-kopie naar archief en ruimt de app de gecontroleerde lokale kopie op."
-    }
-
     private var activity: some View {
         HSplitView {
             List(selection: $selectedSession) {
                 ForEach(sessions) { session in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(session.action + " · " + session.result)
+                        Text((WorkflowCommand.Kind(rawValue: session.action).map(title) ?? session.action) + " · " + session.result)
                         Text(session.started.formatted(date: .abbreviated, time: .shortened))
                             .font(.caption).foregroundStyle(.secondary)
                     }.tag(session.id)
@@ -261,7 +238,7 @@ struct WorkflowView: View {
             .frame(minWidth: 220, idealWidth: 280)
             if let session = sessions.first(where: { $0.id == selectedSession }) ?? sessions.first {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(session.action + " · " + session.result).font(.headline)
+                    Text((WorkflowCommand.Kind(rawValue: session.action).map(title) ?? session.action) + " · " + session.result).font(.headline)
                     ScrollView {
                         Text(session.log.joined(separator: "\n"))
                             .font(.system(.callout, design: .monospaced))
@@ -275,24 +252,6 @@ struct WorkflowView: View {
                 Text("Uitvoeringen en meldingen verschijnen hier.")
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        }
-    }
-
-    private func start(_ kind: WorkflowCommand.Kind) {
-        let prefix = kind == .restore ? "archive/" : "active/"
-        let paths = selectedPaths.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
-        if enqueue(kind, paths: paths) { selectedPaths = [] }
-    }
-
-    @discardableResult
-    private func enqueue(_ kind: WorkflowCommand.Kind, paths: [String] = []) -> Bool {
-        do {
-            try WorkflowStore.enqueue(kind, paths: paths)
-            notice = "Opdracht staat in de wachtrij."
-            return true
-        } catch {
-            notice = error.localizedDescription
-            return false
         }
     }
 
@@ -330,6 +289,9 @@ struct WorkflowView: View {
                   let id = values.volumeUUIDString else {
                 throw WorkflowError("Kies de hoofdmap van een externe SSD met een volume-ID.")
             }
+            guard URL(fileURLWithPath: config.dataPath).resolvingSymlinksInPath().standardizedFileURL.path == disk.standardizedFileURL.path else {
+                throw WorkflowError("De werkmap moet naar de gekozen SSD verwijzen.")
+            }
             var updated = config
             updated.volumeID = id
             updated.diskHint = disk.path
@@ -339,7 +301,9 @@ struct WorkflowView: View {
 
     private func saveConfig(_ value: WorkflowConfig) {
         do {
+            let diskChanged = config.volumeID != value.volumeID
             try WorkflowStore.save(value)
+            if diskChanged { initialLoad = true; active = nil; archive = nil; indexDates = [:] }
             config = try WorkflowStore.config()
             notice = "Instellingen opgeslagen."
         } catch { notice = error.localizedDescription }
@@ -350,29 +314,84 @@ struct WorkflowView: View {
             if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
             else { try service.register() }
             serviceStatus = service.status
+            if serviceStatus == .enabled { requestNotifications() }
         } catch { notice = error.localizedDescription }
     }
 
+
+    private func requestNotifications() {
+        Task {
+            do { _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) }
+            catch { notice = error.localizedDescription }
+            notificationStatus = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        }
+    }
+
     private func size(_ bytes: Int64) -> String {
-        (Double(bytes) / 1_000_000_000).formatted(.number.precision(.fractionLength(0...2))) + " GB"
+        bytes == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
+    }
+
+    private func enqueue(_ kind: WorkflowCommand.Kind, paths: [String] = []) {
+        do {
+            try WorkflowStore.enqueue(kind, paths: paths)
+            requests = WorkflowStore.queued()
+            if kind == .migrate && !AppFiles.testing { requestNotifications() }
+            notice = !runnerActive ? "Start het achtergrondproces in Instellingen om de wachtrij uit te voeren." :
+                online ? nil : "Opdracht bewaard. Koppel de SSD als je zover bent."
+        } catch { notice = error.localizedDescription }
+    }
+
+    private func scan() {
+        if config.isConfigured && runnerActive && online { enqueue(.scan); return }
+        let path = AppFiles.testing || config.isConfigured ? config.dataPath : planningPath
+        scanning = true
+        Task {
+            defer { scanning = false }
+            do {
+                let catalog = try await Task.detached(priority: .utility) {
+                    try ProjectIndex.scan(source: URL(fileURLWithPath: path), excluding: ["archief"])
+                }.value
+                try ProjectStore.write(catalog, to: ProjectIndex.cacheURL)
+                active = catalog
+            } catch { notice = error.localizedDescription }
+        }
     }
 
     private func refresh() async {
-        let newState = WorkflowStore.state()
-        state = newState
         if let saved = try? WorkflowStore.config() { config = saved }
-        serviceStatus = service.status
-        let activeDate = (try? WorkflowStore.activeIndex.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-        let archiveDate = (try? WorkflowStore.archiveIndex.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-        let needsActive = activeDate != indexDates["active"]
-        let needsArchive = archiveDate != indexDates["archive"]
+        state = WorkflowStore.state()
+        online = WorkflowStore.disk(for: config) != nil
+        serviceStatus = AppFiles.testing ? .enabled : service.status
+        requests = WorkflowStore.queued()
+        let path = AppFiles.testing || config.isConfigured ? config.dataPath : planningPath
+        let identifier = config.volumeID
+        let archivePath = config.diskHint + "/archief"
+        let cache = ProjectIndex.cacheURL
+        let archived = WorkflowStore.archiveIndex
+        let oldDates = indexDates
+        let first = initialLoad
         let result = await Task.detached(priority: .utility) {
-            let active = needsActive ? try? ProjectStore.read(ProjectIndex.self, from: WorkflowStore.activeIndex) : nil
-            let archive = needsArchive ? try? ProjectStore.read(ProjectIndex.self, from: WorkflowStore.archiveIndex) : nil
-            return (active, archive, WorkflowStore.sessions())
+            func changed(_ url: URL) -> (Date?, ProjectIndex?, Bool) {
+                let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                let update = first || oldDates[url] != date
+                return (date, update ? try? ProjectStore.read(ProjectIndex.self, from: url) : nil, update)
+            }
+            return (changed(cache), changed(archived), WorkflowStore.sessions())
         }.value
-        if needsActive { active = result.0; indexDates["active"] = activeDate }
-        if needsArchive { archive = result.1; indexDates["archive"] = archiveDate }
+        guard !Task.isCancelled else { return }
+        if result.0.2 {
+            active = result.0.1.flatMap { $0.sourcePath == path && ($0.volumeID == nil || $0.volumeID == identifier) ? $0 : nil }
+            indexDates[cache] = result.0.0
+        }
+        if result.1.2 {
+            archive = result.1.1.flatMap { $0.volumeID == identifier || ($0.volumeID == nil && $0.sourcePath == archivePath) ? $0 : nil }
+            indexDates[archived] = result.1.0
+        }
         sessions = result.2
+        if initialLoad {
+            initialLoad = false
+            if active == nil && !config.isConfigured && FileManager.default.fileExists(atPath: path) { scan() }
+        }
+        if panel == .settings { notificationStatus = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus }
     }
 }

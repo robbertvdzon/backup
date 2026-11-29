@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct FolderFiles: View {
     let folder: ProjectFolder?
     let source: String
+    var available = true
 
     @State private var selected: String?
     @State private var preview: URL?
@@ -94,6 +95,7 @@ struct FolderFiles: View {
     }
 
     private func fileURL(_ file: ProjectFolder.File, in folder: ProjectFolder) -> URL? {
+        guard available else { notice = "Koppel de SSD om dit bestand te openen."; return nil }
         let root = URL(fileURLWithPath: source, isDirectory: true).standardizedFileURL
         let directory = folder.id.isEmpty ? root : root.appendingPathComponent(folder.id)
         let url = directory.appendingPathComponent(file.name).standardizedFileURL

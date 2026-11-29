@@ -1,15 +1,15 @@
-# Werkmap-back-up
+# Archief
 
 Native SwiftUI-app voor macOS 13+, Apple silicon en Intel.
 
-## Lokale ontwikkelversie 0.9.0
+## Lokale ontwikkelversie 0.10.0
 
-- **Archiefselectie** indexeert `~/data`, bewaart keuzes en toont per map
+- Het **mappenscherm** indexeert `~/data`, bewaart keuzes en toont per map
   totaal, archief en resterende werkdata. Een gedeeltelijk vinkje betekent
   dat submappen zijn geselecteerd. Het doel is minder dan 600 GB.
 - Het rechterpaneel toont echte bestanden. Dubbelklikken opent afbeeldingen
   intern en andere bestanden met de standaardapp.
-- **Archief beheren** voert expliciet bevestigde acties uit. Kies de SSD,
+- De mappenlijst heeft de filters **Werkmap**, **Archief** en **Alles**. Kies de SSD,
   start het achtergrondproces en schakel archiveren in via Instellingen.
 - In de eerste fase blijven projecten op de SSD. Archiveren verplaatst
   mappen binnen die SSD naar `archief`, met behoud van relatieve paden.
@@ -23,6 +23,34 @@ Native SwiftUI-app voor macOS 13+, Apple silicon en Intel.
 - De oude spiegelagent wordt bij het openen afgemeld. De nieuwe worker
   gebruikt een eigen registratie en blijft aanvankelijk uitgeschakeld.
 
+In de opgeslagen index kun je ook zonder SSD archiveren en terugzetten
+plannen. Bevestigde opdrachten verschijnen onder Activiteit en wachten op
+de ingestelde SSD. Na zeven dagen zonder succesvolle werkmapsync meldt de
+worker dit dagelijks, mits macOS meldingen toestaat. Een vergelijking met
+de aangesloten SSD zonder achterstand telt als geslaagde sync.
+
+### Testen zonder SSD
+
+Open **Instellingen → Open testomgeving**. De simulatie draait zolang het
+testvenster open is en hervat de wachtrij bij heropenen. Alle voorbeelden,
+keuzes en opdrachten staan in `~/Library/Application Support/Archief Testomgeving`.
+Het testdoel van 600 kB maakt dezelfde ruimtegrens zichtbaar met drie kleine
+TIFF-affiches. De echte werkmap heeft een grens van 600 GB.
+
+1. Markeer bijvoorbeeld **Muziekschool → Zomerconcert**. Bekijk het affiche
+   in het rechterpaneel en de resterende ruimte boven de lijst.
+2. Schakel archiveren in onder het tandwiel. Koppel de test-SSD los met de
+   schakelaar bovenin. Bevestig **Archiveer selectie** en koppel weer aan.
+3. Kies in Instellingen **Overgang naar lokaal werken** en bevestig.
+4. Koppel opnieuw los. Kies het filter **Archief**, markeer Zomerconcert en
+   kies **Zet terug in werkmap**. Koppel weer aan en controleer de werkmap.
+5. Open de testwerkmap in Finder via Instellingen om een bestand te wijzigen.
+   **Activiteit** toont de synchronisatie. Met een losgekoppelde test-SSD kun je
+   in Instellingen acht dagen zonder sync simuleren. Sta macOS-meldingen toe
+   om ook de systeemmelding te zien.
+6. **Instellingen → Begin opnieuw** vervangt na bevestiging de volledige
+   oefensessie door de oorspronkelijke bestanden.
+
 Sluit betrokken projecten vóór verplaatsen, herstellen of migreren.
 Backblaze en Syncthing hebben voorlopig de status onbekend.
 
@@ -32,7 +60,7 @@ Zie [BACKUP-SPECS.md](BACKUP-SPECS.md) voor fasen, controles en foutafhandeling.
 
 ```sh
 ./macos/test.sh
-./macos/build.sh /tmp/werkmap-local-build
+ARCHIEF_START_IN_TEST=1 ./macos/build.sh /tmp/archief-local-build
 ```
 
 Het optionele uitvoerpad houdt een nieuwe lokale build apart van de

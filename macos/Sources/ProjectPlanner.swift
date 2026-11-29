@@ -1,505 +1,249 @@
-import AppKit
 import SwiftUI
 
 struct ProjectPlanner: View {
-    let showOverview: Bool
+    let active: ProjectIndex?
+    let archive: ProjectIndex?
+    let config: WorkflowConfig
+    let busy: Bool
+    let online: Bool
+    let requests: [WorkflowCommand]
+    let confirm: (WorkflowCommand.Kind, [String]) -> Void
 
-    private struct Entry: Identifiable {
-        let id: String
-        let name: String
-        let bytes: Int64?
-        let folder: ProjectFolder?
+    private enum Filter: String, CaseIterable { case active = "Werkmap", archive = "Archief", all = "Alles" }
+    private struct Row: Identifiable {
+        let folder: ProjectFolder
         let depth: Int
-
-        var incomplete: Bool { folder?.incomplete ?? (bytes == nil) }
-        var isFolder: Bool { folder != nil }
+        let archived: Bool
+        var id: String { (archived ? "archive/" : "active/") + folder.id }
     }
 
-    @AppStorage("selectionSourcePath") private var workPath = AppFiles.source
-    @State private var index: ProjectIndex?
-    @State private var entries: [String: Entry] = [:]
-    @State private var selection = ArchiveSelection()
+    @State private var filter = Filter.active
     @State private var expanded: Set<String> = []
-    @State private var selectedFolder: String?
-    @State private var archivedBytes: [String: Int64] = [:]
-    @State private var partialPaths: Set<String> = []
-    @State private var loading = true
-    @State private var scanning = false
-    @State private var selectionReadable = true
-    @State private var initializeChoices = false
+    @State private var focus: Row?
+    @State private var choices = ArchiveSelection()
+    @State private var restores = ArchiveSelection()
+    @State private var totals: ArchiveTotals?
+    @State private var restoreTotals: ArchiveTotals?
     @State private var notice: String?
-    @State private var archiveConfirmation = false
-    @State private var workflowConfig = WorkflowConfig()
-    @State private var workflowState = WorkflowState()
-    @State private var lastIndexDate: Date?
+    @State private var readable = false
 
-    private let archiveTint = Color(red: 0.18, green: 0.57, blue: 0.54)
-    private let sizeWidth: CGFloat = 82
-    private let archiveWidth: CGFloat = 74
+    private var workPath: String { active?.sourcePath ?? config.dataPath }
+    private var archivePath: String { config.diskHint + "/archief" }
+    private let tint = Color(red: 0.12, green: 0.47, blue: 0.45)
 
-    private var rows: [Entry] {
-        var result: [Entry] = []
-        func add(_ folder: ProjectFolder) {
-            for child in folder.children {
-                if let entry = entries[child.id] { result.append(entry) }
-                if expanded.contains(child.id) { add(child) }
+    private func rows(_ index: ProjectIndex?, archived: Bool) -> [Row] {
+        var result: [Row] = []
+        func add(_ folders: [ProjectFolder], depth: Int) {
+            for folder in folders {
+                let row = Row(folder: folder, depth: depth, archived: archived)
+                result.append(row)
+                if expanded.contains(row.id) { add(folder.children, depth: depth + 1) }
             }
-
         }
-        if let index { add(index.root) }
+        add(index?.root.children ?? [], depth: 0)
         return result
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            header
-            summary
-            goal
-            if showOverview {
-                overview
-            } else {
-                HSplitView {
-                    contents.frame(minWidth: 600, idealWidth: 700)
-                    FolderFiles(folder: selectedFolder.flatMap { entries[$0]?.folder } ?? index?.root,
-                                source: workPath)
-                        .id((selectedFolder ?? "") + workPath)
-                        .frame(minWidth: 250, idealWidth: 300)
-                }
+        VStack(alignment: .leading, spacing: 12) {
+            metrics
+            HStack {
+                Picker("Toon mappen", selection: $filter) {
+                    ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 240)
+                Spacer()
+                if let notice { Text(notice).font(.caption).foregroundStyle(.orange) }
+                if config.archiveEnabled {
+                    if filter != .archive { action(.archive, title: "Archiveer selectie", selection: choices) }
+                    if filter != .active { action(.restore, title: "Zet terug in werkmap", selection: restores) }
+                } else { Label("Keuzes worden bewaard", systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary) }
             }
-            bottomBar
-        }
-        .padding(24)
-        .frame(minWidth: 930, minHeight: 400)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .task(id: workPath) { await load(sourcePath: workPath) }
-        .task {
-            while !Task.isCancelled {
-                if let config = try? WorkflowStore.config() { workflowConfig = config }
-                workflowState = WorkflowStore.state()
-                if !loading && !scanning,
-                   let latest = try? ProjectStore.read(ArchiveSelection.self, from: ArchiveSelection.fileURL(for: workPath)),
-                   latest != selection {
-                    selection = latest
-                    recalculate()
-                }
-                let date = (try? ProjectIndex.cacheURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-                if date != lastIndexDate && !loading && !scanning {
-                    lastIndexDate = date
-                    let current = await Task.detached(priority: .utility) {
-                        try? ProjectStore.read(ProjectIndex.self, from: ProjectIndex.cacheURL)
-                    }.value
-                    if let current, current.sourcePath == workPath { apply(current) }
-                }
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            if config.archiveEnabled && !online && (!choices.paths.isEmpty || !restores.paths.isEmpty) && requests.isEmpty {
+                Label("Koppel de SSD om de selectie uit te voeren, of bevestig de opdracht alvast voor later.",
+                      systemImage: "externaldrive").font(.callout).foregroundStyle(.secondary)
             }
-        }
-        .alert("Archiveer de gemarkeerde mappen?", isPresented: $archiveConfirmation) {
-            Button("Annuleer", role: .cancel) {}
-            Button("Archiveer selectie") {
-                do {
-                    let paths = selection.roots.filter { entries[$0]?.folder != nil && $0 != "archief" }
-                    try WorkflowStore.enqueue(.archive, paths: Array(paths))
-                    notice = "De archiefopdracht staat in de wachtrij."
-                } catch { notice = error.localizedDescription }
-            }
-        } message: {
-            Text(workflowConfig.phase == .ssd ?
-                 "Sluit de geselecteerde projecten. De app verplaatst de mappen binnen de SSD naar archief." :
-                 "Sluit de geselecteerde projecten. Na een gecontroleerde SSD-kopie ruimt de app de lokale kopie op.")
-        }
-    }
-
-    private var header: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: "archivebox.fill")
-                .font(.system(size: 21, weight: .medium))
-                .foregroundStyle(archiveTint)
-                .frame(width: 44, height: 44)
-                .background(archiveTint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(showOverview ? "Karens bestanden" : "Wat kan naar het archief?").font(.system(size: 25, weight: .semibold))
-                Text((workPath as NSString).abbreviatingWithTildeInPath)
-                    .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    .help(workPath)
-            }
-            Spacer(minLength: 8)
-            if loading || scanning { ProgressView().controlSize(.small) }
-            Button("Kies SSD-map…", action: chooseSource)
-                .disabled(loading || scanning)
-            Button {
-                let source = workPath
-                Task { await scan(sourcePath: source) }
-            } label: {
-                Label(index == nil ? "Scan SSD" : "Scan opnieuw", systemImage: "arrow.clockwise")
-            }
-            .controlSize(.large)
-            .disabled(loading || scanning)
-        }
-    }
-
-    private var summary: some View {
-        let planned = index.map { archivedBytes[$0.root.id] ?? 0 } ?? 0
-        let remaining = index.map { max(0, $0.root.bytes - planned) }
-        return HStack(spacing: 12) {
-            metric(workflowConfig.phase == .local ? "Data in werkmap" : "Data op SSD", bytes: index?.root.bytes, symbol: "folder", tint: .primary)
-            metric("Kan naar archief", bytes: index == nil ? nil : planned, symbol: "archivebox", tint: archiveTint)
-            metric("Blijft voor werk over", bytes: remaining, symbol: "internaldrive", tint: .primary)
-        }
-        .accessibilityElement(children: .contain)
-    }
-
-    private func metric(_ title: String, bytes: Int64?, symbol: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Label(title, systemImage: symbol)
-                .font(.callout.weight(.medium))
-                .foregroundStyle(.secondary)
-            Text(bytes.map(size) ?? "—")
-                .font(.system(size: 25, weight: .semibold))
-                .monospacedDigit().foregroundStyle(tint)
-                .lineLimit(1).minimumScaleFactor(0.65)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(PanelBackground())
-    }
-
-    private var contents: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text("Naam").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Totaal").frame(width: sizeWidth, alignment: .trailing)
-                Text("Naar archief").frame(width: sizeWidth, alignment: .trailing)
-                Text("In werkmap").frame(width: sizeWidth, alignment: .trailing)
-                Text("Kan naar archief").frame(width: archiveWidth)
-            }
-            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            .padding(.horizontal, 16).frame(height: 35)
-            Divider()
-            if rows.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "folder").font(.system(size: 25, weight: .light))
-                    Text(loading || scanning ? "Werkmap laden…" :
-                        index == nil ? "Geen werkmapindex beschikbaar" : "De werkmap is leeg")
-                        .font(.callout)
-                }
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(rows) { entry in
-                            entryRow(entry)
-                            Divider().padding(.horizontal, 16)
+            HSplitView {
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        Text("Map").frame(maxWidth: .infinity, alignment: .leading)
+                        column("Totaal"); column("Naar archief"); column("In werkmap")
+                        Text("Selectie").frame(width: 48)
+                    }
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 12).frame(height: 34)
+                    Divider()
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            if filter != .archive { section(active, archived: false) }
+                            if filter != .active { section(archive, archived: true) }
                         }
                     }
                 }
+                .frame(minWidth: 510, idealWidth: 660)
+                FolderFiles(folder: focus?.folder ?? (filter == .archive ? archive?.root : active?.root),
+                            source: (focus?.archived ?? (filter == .archive)) ? archivePath : workPath,
+                            available: online || (!(focus?.archived ?? (filter == .archive)) && (config.phase == .local || !config.isConfigured)))
+                    .id((focus?.id ?? filter.rawValue) + String(online))
+                    .frame(minWidth: 215, idealWidth: 300)
             }
+            .background(Color(nsColor: .controlBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
         }
-        .background(PanelBackground())
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .onAppear { reload() }
+        .onChange(of: active?.scannedAt) { _ in reload(); focus = nil }
+        .onChange(of: archive?.scannedAt) { _ in reload(); focus = nil }
+        .onChange(of: requests.map(\.id)) { _ in reload() }
+        .onChange(of: filter) { _ in focus = nil }
     }
 
-    private func entryRow(_ entry: Entry) -> some View {
-        let inherited = selection.selectedParent(of: entry.id)
-        let checked = inherited != nil || selection.paths.contains(entry.id)
-        let isPartial = !checked && partialPaths.contains(entry.id)
-        let amount = archivedBytes[entry.id] ?? 0
-        return HStack(spacing: 12) {
-            HStack(spacing: 7) {
-                if let folder = entry.folder, !folder.children.isEmpty {
-                    Button {
-                        if !expanded.insert(entry.id).inserted { expanded.remove(entry.id) }
-                    } label: {
-                        Image(systemName: expanded.contains(entry.id) ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary).frame(width: 14)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel((expanded.contains(entry.id) ? "Klap in: " : "Klap uit: ") + entry.name)
-                } else {
-                    Color.clear.frame(width: 14, height: 1)
-                }
+    private func action(_ kind: WorkflowCommand.Kind, title: String, selection: ArchiveSelection) -> some View {
+        let queued = requests.filter { $0.kind == kind }.flatMap(\.paths)
+        let catalog = kind == .restore ? archive : active
+        let roots = selection.roots.filter { path in
+            var current = catalog?.root
+            for component in path.split(separator: "/") {
+                current = current?.children.first { $0.name == component }
+            }
+            guard current != nil else { return false }
+            return !queued.contains { path == $0 || path.hasPrefix($0 + "/") || $0.hasPrefix(path + "/") }
+        }
+        return Button(title) { confirm(kind, roots.sorted()) }
+            .disabled(busy || !readable || roots.isEmpty || workPath != config.dataPath)
+    }
+
+    private var metrics: some View {
+        let planned = totals?.bytesByPath[""] ?? 0
+        let remaining = active.map { max(0, $0.root.bytes - planned) }
+        return HStack(spacing: 0) {
+            metric("Huidige werkmap", active?.root.bytes)
+            Divider().frame(height: 36)
+            metric("Naar archief", active == nil ? nil : planned)
+            Divider().frame(height: 36)
+            metric("Na archiveren", remaining)
+            Spacer()
+            if let remaining {
+                VStack(alignment: .trailing, spacing: 6) {
+                    Text((AppFiles.testing ? "Testdoel · onder " : "Doel · onder ") + AppFiles.limitText).font(.caption).foregroundStyle(.secondary)
+                    if active?.root.incomplete == true { Text("Scan onvolledig") }
+                    else if remaining < AppFiles.workLimit { Label("Doel bereikt", systemImage: "checkmark.circle").foregroundStyle(tint) }
+                    else { Text("Nog ruim " + size(remaining - AppFiles.workLimit) + " kiezen") }
+                }.font(.callout.weight(.medium))
+            }
+        }
+        .padding(.vertical, 12).padding(.horizontal, 16)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func metric(_ title: String, _ bytes: Int64?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(bytes.map(size) ?? "—").font(.system(size: 23, weight: .semibold, design: .rounded)).monospacedDigit()
+        }.frame(minWidth: 130, alignment: .leading).padding(.horizontal, 10)
+    }
+
+    private func column(_ value: String) -> some View {
+        Text(value).lineLimit(1).frame(width: 74, alignment: .trailing)
+    }
+
+    @ViewBuilder private func section(_ index: ProjectIndex?, archived: Bool) -> some View {
+        if filter == .all, let folder = index?.root {
+            Button(archived ? "Archief" : "Werkmap") { focus = Row(folder: folder, depth: 0, archived: archived) }
+                .buttonStyle(.plain).font(.headline).padding(10)
+        }
+        if index?.root.children.isEmpty != false {
+            Text(archived ? (online ? "Geen archiefmappen in de index" : "Geen opgeslagen archiefmappen") :
+                    (active == nil ? "Nog geen index beschikbaar" : "Geen submappen"))
+                .font(.callout).foregroundStyle(.secondary).padding()
+        }
+        ForEach(rows(index, archived: archived)) { row in
+            folderRow(row)
+            Divider().padding(.leading, 12)
+        }
+    }
+
+    private func folderRow(_ row: Row) -> some View {
+        let folder = row.folder
+        let plan = row.archived ? restores : choices
+        let inherited = plan.selectedParent(of: folder.id) != nil
+        let checked = inherited || plan.paths.contains(folder.id)
+        let isQueued = requests.contains { item in
+            item.kind == (row.archived ? .restore : .archive) && item.paths.contains {
+                folder.id == $0 || folder.id.hasPrefix($0 + "/") || $0.hasPrefix(folder.id + "/")
+            }
+        }
+        let counts = row.archived ? restoreTotals : totals
+        let planned = counts?.bytesByPath[folder.id] ?? 0
+        return HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Button {
-                    selectedFolder = entry.id
-                } label: {
-                    nameLabel(entry)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Bestanden in " + entry.name)
-
-            }
-            .padding(.leading, CGFloat(min(entry.depth, 10)) * 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .help(entry.id)
-            Text(entry.bytes.map { (entry.incomplete ? "≥ " : "") + size($0) } ?? "—")
-                .monospacedDigit().foregroundStyle(.secondary)
-                .frame(width: sizeWidth, alignment: .trailing)
-            Text(size(amount)).monospacedDigit().foregroundStyle(.secondary)
-                .frame(width: sizeWidth, alignment: .trailing)
-            Text(entry.bytes.map { size(max(0, $0 - amount)) } ?? "—")
-                .monospacedDigit().foregroundStyle(.secondary)
-                .frame(width: sizeWidth, alignment: .trailing)
-            MixedCheckbox(checked: checked, partial: isPartial,
-                          enabled: inherited == nil && selectionReadable && !loading && !scanning && !workflowState.busy,
-                          label: "Kan naar archief: " + entry.id) { value in
-                save(entry.id, selected: value)
-            }
-            .help(inherited.map { "Inbegrepen via " + $0 } ??
-                  (isPartial ? "Er zijn submappen geselecteerd" : "Neem op in het archiefplan"))
-            .frame(width: archiveWidth)
+                    if !expanded.insert(row.id).inserted { expanded.remove(row.id) }
+                } label: { Image(systemName: expanded.contains(row.id) ? "chevron.down" : "chevron.right")
+                    .font(.caption).frame(width: 13) }
+                    .buttonStyle(.plain).opacity(folder.children.isEmpty ? 0 : 1).disabled(folder.children.isEmpty)
+                Button { focus = row } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: row.archived ? "archivebox.fill" : "folder.fill").foregroundStyle(tint)
+                        Text(folder.name).lineLimit(1).truncationMode(.middle)
+                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }.padding(.leading, CGFloat(min(row.depth, 8)) * 10)
+            column((folder.incomplete ? "≥ " : "") + size(folder.bytes))
+            column(row.archived ? "—" : size(planned))
+            column(row.archived ? size(planned) : size(max(0, folder.bytes - planned)))
+            MixedCheckbox(checked: checked, partial: !checked && counts?.partialPaths.contains(folder.id) == true,
+                          enabled: readable && !inherited && !busy && !isQueued,
+                          label: (row.archived ? "Terugzetten: " : "Archiveren: ") + folder.id) { selected in
+                save(row, selected: selected)
+            }.frame(width: 48)
         }
-        .font(.callout)
-        .padding(.horizontal, 16)
-        .frame(height: 34)
-        .background(selectedFolder == entry.id ? Color.accentColor.opacity(0.12) : checked ? archiveTint.opacity(0.08) : Color.clear)
-    }
-
-    private func nameLabel(_ entry: Entry) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: entry.isFolder ? "folder.fill" : "doc")
-                .foregroundStyle(entry.isFolder ? archiveTint : .secondary)
-                .frame(width: 16)
-                .accessibilityHidden(true)
-            Text(entry.name).lineLimit(1).truncationMode(.middle)
-        }
-    }
-
-    private var goal: some View {
-        let remaining = max(0, (index?.root.bytes ?? 0) - (archivedBytes[""] ?? 0))
-        let complete = index != nil && index?.root.incomplete == false
-        return HStack {
-            if index == nil {
-                Text("Scan de SSD om de ruimteverdeling te zien.")
-            } else if !complete {
-                Text("Scan onvolledig · doel nog niet te bepalen")
-            } else if remaining < 600_000_000_000 {
-                Label("Doel bereikt · " + size(600_000_000_000 - remaining) + " onder de grens",
-                      systemImage: "checkmark.circle.fill")
-            } else {
-                Text("Kies nog meer dan " + size(remaining - 600_000_000_000) + " voor archief")
-            }
-            Spacer()
-            Text("Doel: minder dan 600 GB").foregroundStyle(.secondary)
-        }
-        .font(.callout)
-        .foregroundStyle(complete && remaining < 600_000_000_000 ? archiveTint : .secondary)
-    }
-
-    private var overview: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            serviceRow("SSD · data",
-                       detail: workflowConfig.isConfigured ? workflowConfig.diskHint : workPath,
-                       status: workflowConfig.isConfigured ?
-                         (WorkflowStore.disk(for: workflowConfig) == nil ? "Niet bereikbaar" : "Beschikbaar") :
-                         (sourceAvailable ? "Bronmap bereikbaar" : "Niet bereikbaar"))
-            if workflowConfig.phase == .local {
-                Divider()
-                serviceRow("SSD-synchronisatie", detail: workflowState.phase,
-                           status: "\(workflowState.pendingFiles) onderdelen · \(size(workflowState.pendingBytes)) achterstand")
-                Text("Laatste geslaagde sync: " + (workflowState.lastSuccess?.formatted(date: .abbreviated, time: .shortened) ?? "onbekend"))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Divider()
-            serviceRow("Backblaze", detail: "Laatste geslaagde back-up en achterstand", status: "Status onbekend · koppeling volgt")
-            Divider()
-            serviceRow("Syncthing · Robberts MacBook", detail: "Verbinding en voortgang", status: "Status onbekend · koppeling volgt")
-            Spacer(minLength: 12)
-        }
-        .padding(18)
-        .background(PanelBackground())
-    }
-
-    private func serviceRow(_ title: String, detail: String, status: String) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.headline)
-                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer()
-            Text(status).font(.callout).foregroundStyle(.secondary)
-        }
-        .padding(.vertical, 16)
-    }
-
-    private var sourceAvailable: Bool {
-        FileManager.default.fileExists(atPath: workPath)
-    }
-
-    private var bottomBar: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Label("Archiefkeuzes worden automatisch bewaard", systemImage: "checkmark.circle")
-                Spacer()
-                if let index {
-                    Text("Scan \(index.scannedAt.formatted(date: .abbreviated, time: .shortened))")
-                }
-            }
-            if workflowConfig.archiveEnabled {
-                Button("Archiveer gemarkeerde mappen…") { archiveConfirmation = true }
-                    .disabled(workflowState.busy || !workflowConfig.isConfigured || selection.roots.isEmpty)
-            }
-            Text(AppFiles.buildDescription)
-            if !sourceAvailable && index != nil {
-                Text("Bronmap niet bereikbaar · opgeslagen index wordt getoond").foregroundStyle(.orange)
-            }
-            if let index, index.skippedEntries > 0 {
-                Text("Onvolledige groottes · \(index.skippedEntries) onderdelen overgeslagen")
-                    .foregroundStyle(.orange)
-            }
-            if let notice { Text(notice).foregroundStyle(.orange).textSelection(.enabled) }
-        }
-        .font(.caption).foregroundStyle(.secondary)
-    }
-
-    private func chooseSource() {
-        let panel = NSOpenPanel()
-        panel.title = "Kies de SSD-map om archiefkeuzes te maken"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.directoryURL = URL(fileURLWithPath: workPath)
-        if panel.runModal() == .OK, let url = panel.url { workPath = url.path }
+        .font(.callout).monospacedDigit().padding(.horizontal, 12).frame(height: 34)
+        .background(focus?.id == row.id ? tint.opacity(0.15) : checked ? tint.opacity(0.06) : .clear)
     }
 
     private func size(_ bytes: Int64) -> String {
-        let gigabytes = Double(bytes) / 1_000_000_000
-        if bytes == 0 || gigabytes >= 0.01 {
-            return gigabytes.formatted(.number.precision(.fractionLength(0...2))) + " GB"
-        }
-        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        if bytes == 0 { return "0 B" }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
     }
 
-    private func path(parent: String, name: String) -> String {
-        parent.isEmpty ? name : parent + "/" + name
-    }
-
-    private func load(sourcePath: String) async {
-        loading = true
-        scanning = false
-        index = nil
-        entries = [:]
-        archivedBytes = [:]
-        partialPaths = []
-        expanded = []
-        selectedFolder = nil
-        notice = nil
+    private func reload() {
         do {
-            let saved = try ProjectStore.read(ArchiveSelection.self, from: ArchiveSelection.fileURL(for: sourcePath))
-            initializeChoices = saved == nil
-            selection = saved ?? .init()
-            selectionReadable = true
-        } catch {
-            selection = .init()
-            initializeChoices = false
-            selectionReadable = false
-            notice = "De opgeslagen planning kon niet worden gelezen."
-        }
-        let cached = await Task.detached(priority: .utility) {
-            try? ProjectStore.read(ProjectIndex.self, from: ProjectIndex.cacheURL)
-        }.value
-        guard !Task.isCancelled, sourcePath == workPath else { return }
-        loading = false
-        if let cached, cached.sourcePath == sourcePath {
-            apply(cached)
-        } else {
-            await scan(sourcePath: sourcePath)
-        }
+            let file = ArchiveSelection.fileURL(for: workPath)
+            if let saved = try ProjectStore.read(ArchiveSelection.self, from: file) {
+                choices = saved
+            } else if !AppFiles.testing, let index = active {
+                let initial = ["karen/Muziekschool", "karen/groene ezel", "karen/shirtsKV", "karen/photoshop",
+                               "karen/Evelaer", "karen/bouwmedia", "karen/Heemskerk Festival", "archief1"]
+                let existing = initial.filter { path in
+                    var folder: ProjectFolder? = index.root
+                    for part in path.split(separator: "/") { folder = folder?.children.first { $0.name == part } }
+                    return folder != nil
+                }
+                choices = try ProjectStore.update(ArchiveSelection.self, at: file,
+                    fallback: ArchiveSelection(paths: Set(existing))) { _ in }
+            } else { choices = .init() }
+            restores = try ProjectStore.read(ArchiveSelection.self, from: ArchiveSelection.fileURL(for: archiveKey, restoring: true)) ?? .init()
+            readable = true
+            recalculate()
+        } catch { readable = false; notice = error.localizedDescription }
     }
 
-    private func scan(sourcePath: String) async {
-        scanning = true
-        if selectionReadable { notice = nil }
-        defer { if sourcePath == workPath { scanning = false } }
-        do {
-            let task = Task.detached(priority: .utility) {
-                let excludes: Set<String> = (try? WorkflowStore.config().archiveEnabled) == true ? ["archief"] : []
-                return try ProjectIndex.scan(source: URL(fileURLWithPath: sourcePath, isDirectory: true), excluding: excludes)
-            }
-            let catalog = try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                task.cancel()
-            }
-            guard !Task.isCancelled, sourcePath == workPath else { return }
-            apply(catalog)
-            do {
-                try ProjectStore.write(catalog, to: ProjectIndex.cacheURL)
-            } catch {
-                notice = "De werkmap is gescand. Het opslaan van de index is mislukt: \(error.localizedDescription)"
-            }
-        } catch is CancellationError {
-            return
-        } catch {
-            if sourcePath == workPath { notice = "Scan mislukt: \(error.localizedDescription)" }
-        }
-    }
-
-    private func apply(_ catalog: ProjectIndex) {
-        var lookup: [String: Entry] = [:]
-        func collect(_ folder: ProjectFolder, depth: Int) {
-            for child in folder.children {
-                lookup[child.id] = Entry(id: child.id, name: child.name, bytes: child.bytes, folder: child, depth: depth)
-                collect(child, depth: depth + 1)
-            }
-            for file in folder.files {
-                let id = path(parent: folder.id, name: file.name)
-                lookup[id] = Entry(id: id, name: file.name, bytes: file.bytes, folder: nil, depth: depth)
-            }
-        }
-        collect(catalog.root, depth: 0)
-        entries = lookup
-        index = catalog
-        if let selectedFolder, lookup[selectedFolder] == nil { self.selectedFolder = nil }
-        if initializeChoices && selectionReadable {
-            let previewChoices: Set<String> = [
-                "karen/Muziekschool", "karen/groene ezel", "karen/shirtsKV",
-                "karen/photoshop", "karen/Evelaer", "karen/bouwmedia",
-                "karen/Heemskerk Festival", "archief1"
-            ]
-            let initial = ArchiveSelection(paths: previewChoices.intersection(lookup.keys))
-            do {
-                try ProjectStore.write(initial, to: ArchiveSelection.fileURL(for: workPath))
-                selection = initial
-                initializeChoices = false
-            } catch {
-                notice = "De beginselectie kon niet worden opgeslagen: \(error.localizedDescription)"
-            }
-        }
-        recalculate()
-    }
+    private var archiveKey: String { config.volumeID + "|" + config.dataPath }
 
     private func recalculate() {
-        guard let index else { return }
-        let totals = ArchiveTotals(root: index.root, selection: selection)
-        archivedBytes = totals.bytesByPath
-        partialPaths = totals.partialPaths
+        totals = active.map { ArchiveTotals(root: $0.root, selection: choices) }
+        restoreTotals = archive.map { ArchiveTotals(root: $0.root, selection: restores) }
     }
 
-    private func save(_ path: String, selected: Bool) {
+    private func save(_ row: Row, selected: Bool) {
         do {
-            selection = try ProjectStore.update(ArchiveSelection.self, at: ArchiveSelection.fileURL(for: workPath),
-                                                fallback: ArchiveSelection()) {
-                $0.set(path, selected: selected)
-            }
+            let value = try ProjectStore.update(ArchiveSelection.self, at: ArchiveSelection.fileURL(
+                for: row.archived ? archiveKey : workPath, restoring: row.archived), fallback: .init()) {
+                    $0.set(row.folder.id, selected: selected)
+                }
+            if row.archived { restores = value } else { choices = value }
             recalculate()
             notice = nil
-        } catch {
-            notice = "De keuze kon niet worden opgeslagen: \(error.localizedDescription)"
-        }
-    }
-}
-
-private struct PanelBackground: View {
-    var body: some View {
-        RoundedRectangle(cornerRadius: 12)
-            .fill(Color(nsColor: .controlBackgroundColor))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.4))
-                    .allowsHitTesting(false)
-            }
+        } catch { notice = error.localizedDescription }
     }
 }
 

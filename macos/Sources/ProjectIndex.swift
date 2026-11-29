@@ -16,6 +16,7 @@ struct ProjectFolder: Codable, Identifiable {
 }
 
 struct ProjectIndex: Codable {
+    var volumeID: String? = nil
     let scannedAt: Date
     let sourcePath: String
     let root: ProjectFolder
@@ -95,9 +96,9 @@ struct ProjectIndex: Codable {
 struct ArchiveSelection: Codable, Equatable {
     var paths: Set<String> = []
 
-    static func fileURL(for sourcePath: String) -> URL {
+    static func fileURL(for sourcePath: String, restoring: Bool = false) -> URL {
         let digest = SHA256.hash(data: Data(sourcePath.utf8)).map { String(format: "%02x", $0) }.joined()
-        return AppFiles.directory.appendingPathComponent("archive-selection-" + digest + ".json")
+        return AppFiles.directory.appendingPathComponent((restoring ? "restore-selection-" : "archive-selection-") + digest + ".json")
     }
 
     func selectedParent(of path: String) -> String? {
