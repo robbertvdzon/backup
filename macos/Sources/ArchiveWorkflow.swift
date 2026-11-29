@@ -303,14 +303,18 @@ final class ArchiveWorkflow {
         guard config.phase == .ssd, config.archiveEnabled else {
             throw WorkflowError("Archiveer eerst op de SSD voordat je lokaal gaat werken.")
         }
-        let alias = URL(fileURLWithPath: config.aliasPath)
+        func localConfig() throws -> WorkflowConfig {
+            var updated = config
+            updated.phase = .local
+            if updated.testFolders != nil { updated.testFolders?.workID = try TestDirectoryID(local) }
+            return updated
+        }
+
         let staging = journal.temporary.map { URL(fileURLWithPath: $0) } ??
             local.deletingLastPathComponent().appendingPathComponent(".werkmap-migratie-" + id.uuidString)
         if journal.stage == "switching" || journal.stage == "done" {
             if (try? inode(local)) == journal.inode, (try? fm.attributesOfItem(atPath: local.path)[.type] as? FileAttributeType) == .typeDirectory {
-                var updated = config
-                updated.phase = .local
-                return updated
+                return try localConfig()
             }
         }
         if journal.stage != "switching" {
@@ -353,13 +357,16 @@ final class ArchiveWorkflow {
                 throw WorkflowError("De SSD is gewijzigd tijdens de onderbreking. Sluit projecten en probeer de migratie opnieuw.")
             }
         }
-        if let attrs = try? fm.attributesOfItem(atPath: alias.path) {
-            guard attrs[.type] as? FileAttributeType == .typeSymbolicLink,
-                  alias.resolvingSymlinksInPath().standardizedFileURL.path == disk.path else {
-                throw WorkflowError("~/externeSSD bestaat al en verwijst niet naar de gekozen SSD.")
+        if config.testFolders == nil {
+            let alias = URL(fileURLWithPath: config.aliasPath)
+            if let attrs = try? fm.attributesOfItem(atPath: alias.path) {
+                guard attrs[.type] as? FileAttributeType == .typeSymbolicLink,
+                      alias.resolvingSymlinksInPath().standardizedFileURL.path == disk.path else {
+                    throw WorkflowError("~/externeSSD bestaat al en verwijst niet naar de gekozen SSD.")
+                }
+            } else {
+                try fm.createSymbolicLink(at: alias, withDestinationURL: disk)
             }
-        } else {
-            try fm.createSymbolicLink(at: alias, withDestinationURL: disk)
         }
         try validate()
         if let attrs = try? fm.attributesOfItem(atPath: local.path) {
@@ -377,8 +384,6 @@ final class ArchiveWorkflow {
         }
         journal.stage = "done"
         try ProjectStore.write(journal, to: file)
-        var updated = config
-        updated.phase = .local
-        return updated
+        return try localConfig()
     }
 }

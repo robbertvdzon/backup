@@ -2,7 +2,7 @@
 
 Native SwiftUI-app voor macOS 13+, Apple silicon en Intel.
 
-## Lokale ontwikkelversie 0.11.0
+## Lokale ontwikkelversie 0.11.1
 
 - Het **mappenscherm** indexeert `~/data`, bewaart keuzes en toont per map
   totaal, archief en resterende werkdata. Een gedeeltelijk vinkje betekent
@@ -38,8 +38,12 @@ Het testdoel van 600 kB maakt dezelfde ruimtegrens zichtbaar met drie kleine
 TIFF-affiches. De echte werkmap heeft een grens van 600 GB.
 
 Onder **Instellingen → Eigen testmappen** kies je zelf twee bestaande
-mappen, bijvoorbeeld `~/ssd` en `~/data`. Bij deze keuze is de werkmap
-de lokale bron en geldt de grens van 600 GB. De eerste scan toont de
+mappen. Kies **Bewaar mappen** na het wijzigen van de paden. Bij een SSD-map
+`~/data/ssd` en een werkpad `~/data/data` dat via een symlink naar de SSD
+wijst, begint de test op de SSD. De bevestigde migratie maakt op dat werkpad
+een lokale kopie van de actieve bestanden. Bij twee afzonderlijke mappen,
+bijvoorbeeld `~/ssd` en `~/data`, begint de test direct in de lokale fase.
+Voor beide opstellingen geldt de grens van 600 GB. De eerste scan toont de
 achterstand. Via **Activiteit → Synchroniseer nu** start je een kopie, of je
 schakelt in Instellingen automatisch kopiëren in. Loskoppelen simuleert
 onbeschikbaarheid. Een reset brengt de voorbeeldsessie terug en bewaart de

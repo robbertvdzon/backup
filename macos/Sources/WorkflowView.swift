@@ -31,6 +31,11 @@ struct WorkflowView: View {
     @AppStorage("selectionSourcePath") private var planningPath = AppFiles.source
     private var service: SMAppService { .agent(plistName: "nl.robbertvdzon.werkmapbackup.workflow.plist") }
     private var runnerActive: Bool { AppFiles.testing || serviceStatus == .enabled }
+    private var savedSSD: String { config.testFolders == nil ? "~/ssd" : (config.diskHint as NSString).abbreviatingWithTildeInPath }
+    private var savedWork: String { config.testFolders == nil ? "~/data" : (config.dataPath as NSString).abbreviatingWithTildeInPath }
+    private var editedFolders: Bool { AppFiles.testing && (draftSSD != savedSSD || draftWork != savedWork) }
+    private var cannotApply: Bool { applyingFolders || state.busy || scanning || !requests.isEmpty }
+
     private var phase: String {
         config.phase == .local ? "Lokaal werken" : config.archiveEnabled ? "Archiveren op SSD" : "Selectie voorbereiden"
     }
@@ -55,7 +60,12 @@ struct WorkflowView: View {
                     })).toggleStyle(.switch).disabled(state.busy)
                 }
                 Button { panel = .activity } label: { Label("Activiteit", systemImage: "waveform.path.ecg") }
-                Button { panel = .settings } label: { Image(systemName: "gearshape") }
+                Button {
+                    draftSSD = savedSSD
+                    draftWork = savedWork
+                    notice = nil
+                    panel = .settings
+                } label: { Image(systemName: "gearshape") }
                     .accessibilityLabel("Instellingen").help("Instellingen")
             }
             ProjectPlanner(active: active, archive: archive, config: config, busy: state.busy || initialLoad || scanning,
@@ -106,7 +116,12 @@ struct WorkflowView: View {
                 HStack {
                     Text(item.rawValue).font(.title2.bold())
                     Spacer()
-                    Button("Gereed") { panel = nil }.keyboardShortcut(.cancelAction)
+                    if item == .settings && editedFolders {
+                        Button("Annuleer") { panel = nil }.keyboardShortcut(.cancelAction).disabled(applyingFolders)
+                        Button("Bewaar mappen") { applyFolders() }.keyboardShortcut(.defaultAction).disabled(cannotApply)
+                    } else {
+                        Button("Gereed") { panel = nil }.keyboardShortcut(.cancelAction).disabled(applyingFolders)
+                    }
                 }
                 if item == .settings { settings } else { status; activity }
                 if let notice { Text(notice).font(.callout).foregroundStyle(.secondary) }
@@ -164,11 +179,11 @@ struct WorkflowView: View {
             if AppFiles.testing {
                 Section("Eigen testmappen") {
                     folderField("SSD-map", value: $draftSSD)
-                    folderField("Lokale werkmap", value: $draftWork)
-                    Button("Gebruik deze mappen") { applyFolders() }
-                        .disabled(applyingFolders || state.busy || scanning || !requests.isEmpty ||
-                                  (config.testFolders != nil && expanded(draftSSD) == config.diskHint && expanded(draftWork) == config.dataPath))
-                    Text("De app leest de lokale werkmap en toont hoeveel er naar de SSD-map kan worden gekopieerd.")
+                    folderField("Werkmap", value: $draftWork)
+                    if config.testFolders == nil && !editedFolders {
+                        Button("Gebruik deze mappen") { applyFolders() }.disabled(cannotApply)
+                    }
+                    Text("Verwijst de werkmap via een symlink naar de SSD-map? Dan begint de test op de SSD. Met een aparte werkmap begint de test in de lokale fase.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -192,7 +207,7 @@ struct WorkflowView: View {
                 Toggle("Archiveren inschakelen", isOn: Binding(get: { config.archiveEnabled }, set: { enabled in
                     var changed = config; changed.archiveEnabled = enabled; saveConfig(changed)
                 })).disabled(state.busy || !config.isConfigured || !requests.isEmpty || (config.phase == .local && config.testFolders == nil))
-                if config.testFolders != nil {
+                if config.testFolders != nil && config.phase == .local {
                     Toggle("Automatisch naar de SSD-map kopiëren", isOn: Binding(
                         get: { config.testFolders?.automaticSync == true },
                         set: { enabled in
@@ -247,10 +262,6 @@ struct WorkflowView: View {
                 }
             }
         }.formStyle(.grouped)
-        .onAppear {
-            draftSSD = config.testFolders == nil ? "~/ssd" : (config.diskHint as NSString).abbreviatingWithTildeInPath
-            draftWork = config.testFolders == nil ? "~/data" : (config.dataPath as NSString).abbreviatingWithTildeInPath
-        }
     }
 
     private func folderField(_ title: String, value: Binding<String>) -> some View {
@@ -259,6 +270,7 @@ struct WorkflowView: View {
             Button("Kies…") {
                 let picker = NSOpenPanel()
                 picker.title = title
+                picker.resolvesAliases = false
                 picker.canChooseFiles = false
                 picker.canChooseDirectories = true
                 picker.directoryURL = URL(fileURLWithPath: expanded(value.wrappedValue), isDirectory: true)

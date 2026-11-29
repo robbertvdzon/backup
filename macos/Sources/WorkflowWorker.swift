@@ -69,7 +69,7 @@ final class WorkflowWorker {
 
     private func tick() throws {
         let config = try WorkflowStore.config()
-        if let pair = config.testFolders {
+        if config.phase == .local, let pair = config.testFolders {
             guard AppFiles.testing, try TestDirectoryID(URL(fileURLWithPath: config.dataPath)) == pair.workID else {
                 throw WorkflowError("De gekozen werkmap is niet beschikbaar of is vervangen.")
             }

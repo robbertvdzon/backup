@@ -18,7 +18,7 @@ struct TestDirectoryID: Codable, Equatable {
 
 struct TestFolderPair: Codable, Equatable {
     let diskID: TestDirectoryID
-    let workID: TestDirectoryID
+    var workID: TestDirectoryID
     var connected = true
     var automaticSync = false
 }
@@ -54,9 +54,11 @@ enum TestWorkspace {
     static func validate(_ config: WorkflowConfig) throws {
         if let pair = config.testFolders {
             guard AppFiles.testing, pair.connected,
-                  try TestDirectoryID(URL(fileURLWithPath: config.diskHint)) == pair.diskID,
-                  try TestDirectoryID(URL(fileURLWithPath: config.dataPath)) == pair.workID else {
+                  try TestDirectoryID(URL(fileURLWithPath: config.diskHint)) == pair.diskID else {
                 throw WorkflowError("De gekozen testmappen zijn niet gekoppeld of zijn vervangen.")
+            }
+            if config.phase == .local, try TestDirectoryID(URL(fileURLWithPath: config.dataPath)) != pair.workID {
+                throw WorkflowError("De lokale testwerkmap is vervangen.")
             }
             return
         }
@@ -114,9 +116,16 @@ enum TestWorkspace {
 
     static func chooseFolders(ssd: URL, work: URL) throws {
         guard AppFiles.testing else { throw WorkflowError("Open eerst de testomgeving.") }
+        guard ssd.standardizedFileURL.path != work.standardizedFileURL.path else {
+            throw WorkflowError("Kies het pad van de SSD en het eigen pad van de werkmap.")
+        }
         let ssd = ssd.resolvingSymlinksInPath().standardizedFileURL
-        let work = work.resolvingSymlinksInPath().standardizedFileURL
-        let pair = try TestFolderPair(diskID: TestDirectoryID(ssd), workID: TestDirectoryID(work))
+        let target = work.resolvingSymlinksInPath().standardizedFileURL
+        let pair = try TestFolderPair(diskID: TestDirectoryID(ssd), workID: TestDirectoryID(target))
+        let linked = pair.diskID == pair.workID && (try? fm.destinationOfSymbolicLink(atPath: work.path)) != nil
+        // Resolve the parent, retaining the final symlink that migration will replace.
+        let work = linked ? work.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+            .appendingPathComponent(work.lastPathComponent) : target
 
         func ancestors(_ url: URL) throws -> [TestDirectoryID] {
             var current = url
@@ -129,8 +138,8 @@ enum TestWorkspace {
         }
 
         let ssdAncestors = try ancestors(ssd)
-        let workAncestors = try ancestors(work)
-        guard !ssdAncestors.contains(pair.workID), !workAncestors.contains(pair.diskID) else {
+        let workAncestors = try ancestors(linked ? work.deletingLastPathComponent() : work)
+        guard (linked || !ssdAncestors.contains(pair.workID)), !workAncestors.contains(pair.diskID) else {
             throw WorkflowError("Kies twee afzonderlijke mappen die niet in elkaar liggen.")
         }
         for managed in [AppFiles.testRoot, AppFiles.productionDirectory] {
@@ -145,14 +154,14 @@ enum TestWorkspace {
         try WorkflowStore.locked {
             let current = try WorkflowStore.config()
             if current.diskHint == ssd.path, current.dataPath == work.path, current.testFolders?.diskID == pair.diskID,
-               current.testFolders?.workID == pair.workID { return }
+               current.testFolders?.workID == pair.workID, current.phase == (linked ? .ssd : .local) { return }
             let failed = WorkflowCommand.directory.appendingPathComponent("failed")
             let failures = fm.fileExists(atPath: failed.path) ? try fm.contentsOfDirectory(atPath: failed.path) : []
             guard WorkflowStore.queued().isEmpty, failures.isEmpty else {
                 throw WorkflowError("Rond eerst de openstaande testopdrachten af.")
             }
             var updated = WorkflowConfig()
-            updated.phase = .local
+            updated.phase = linked ? .ssd : .local
             updated.diskHint = ssd.path
             updated.dataPath = work.path
             updated.volumeID = "testmap-" + String(pair.diskID.device) + "-" + String(pair.diskID.inode)
