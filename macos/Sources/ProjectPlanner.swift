@@ -60,8 +60,12 @@ struct ProjectPlanner: View {
         return VStack(alignment: .leading, spacing: 12) {
             metrics
             HStack {
-                Toggle("Toon archief", isOn: $showsArchive).toggleStyle(.checkbox)
-                    .help("Toon ook de gearchiveerde mappen en bestanden in de werkmapstructuur.")
+                Toggle("Verberg gearchiveerde folders", isOn: Binding(
+                    get: { !showsArchive },
+                    set: { showsArchive = !$0 }
+                ))
+                .toggleStyle(.checkbox)
+                .help("Vink aan om de archiefinhoud te verbergen. De werkmap blijft zichtbaar.")
                 Spacer()
                 if let notice { Text(notice).font(.caption).foregroundStyle(.orange) }
                 if config.archiveEnabled {
