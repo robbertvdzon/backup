@@ -193,6 +193,8 @@ struct ProjectPlanner: View {
         let diskOnly = row.work == nil && row.archive == nil
         let color: Color = archivedOnly ? .red : tint
         let incomplete = row.locations.incomplete
+        let verifiedEqual = config.phase == .local && row.locations.comparison == .identical
+        let recentlyChanged = row.work?.changedSinceScan == true || row.locations.disk?.changedSinceScan == true || row.archive?.changedSinceScan == true
         return HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Button {
@@ -208,7 +210,7 @@ struct ProjectPlanner: View {
                         if config.phase == .local && row.work != nil {
                             comparisonBadge(row.locations)
                         }
-                        if row.work?.changedSinceScan == true || row.archive?.changedSinceScan == true || row.locations.disk?.changedSinceScan == true {
+                        if recentlyChanged && !verifiedEqual {
                             Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(.blue)
                                 .accessibilityLabel("Gewijzigd sinds vorige scan").help("Deze map of een submap is gewijzigd sinds de vorige scan.")
                         }

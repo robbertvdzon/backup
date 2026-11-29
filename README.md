@@ -2,12 +2,12 @@
 
 Native SwiftUI-app voor macOS 13+, Apple silicon en Intel.
 
-## Lokale ontwikkelversie 0.14.0
+## Lokale ontwikkelversie 0.14.1
 
 - Het **mappenscherm** indexeert `~/data`, bewaart keuzes en toont per map
   **Totaal**, **Lokaal**, **SSD** en **Archief**. Totaal telt een bestand per relatief pad eenmaal. De SSD-kolom omvat ook de archiefmap. Een gedeeltelijk vinkje betekent
   dat submappen zijn geselecteerd. Het doel is minder dan 600 GB.
-- **Scan mappen** vergelijkt de werkmap en de SSD. Bij lokaal werken geeft **Gelijk** aan dat de inhoud en aanmaak- en wijzigingstijden bij de scan overeenkwamen. Een blauwe stip markeert een wijziging sinds de vorige scan.
+- **Scan mappen** vergelijkt de werkmap en de SSD. Bij lokaal werken geeft **Gelijk** aan dat de inhoud en aanmaak- en wijzigingstijden bij de scan overeenkwamen. Een blauwe stip markeert een wijziging sinds de vorige scan en verdwijnt zodra de map **Gelijk** is.
 - Het rechterpaneel toont echte bestanden. Dubbelklikken opent afbeeldingen
   intern en andere bestanden met de standaardapp.
 - De werkmap is altijd zichtbaar. De archiefinhoud staat standaard in dezelfde boom. Met **Verberg gearchiveerde folders** kun je die inhoud verbergen. De app onthoudt je keuze. Rode archiefdoosjes en tekst markeren gearchiveerde mappen. Kies de SSD,

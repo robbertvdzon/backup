@@ -1,6 +1,6 @@
 # Werkmap, SSD en archief
 
-Bijgewerkt op 29 november 2026. De lokale ontwikkelversie is 0.14.0.
+Bijgewerkt op 29 november 2026. De lokale ontwikkelversie is 0.14.1.
 De versie op Karens Mac en de bestaande download worden afzonderlijk bijgewerkt.
 
 ## Fasen
@@ -170,7 +170,7 @@ gecontroleerd. De laatste bekende controle op Karens Mac meldde ongeveer
 
 ## Bestandsvergelijking en weergave (0.13.0)
 
-**Scan mappen** vergelijkt per locatie namen, grootte en tijdstempels met de vorige scan. Een blauwe stip markeert ook bovenliggende mappen. Bij lokaal werken bewaart de index bovendien een SHA-256 van beide bestandsforks. De scan hergebruikt deze inhoudscontrole bij dezelfde bestandsidentiteit, grootte, wijzigingstijd en macOS-metadatatijd. Oude indices blijven leesbaar. De eerstvolgende scan vult de ontbrekende informatie aan.
+**Scan mappen** vergelijkt per locatie namen, grootte en tijdstempels met de vorige scan. Een blauwe stip markeert ook bovenliggende mappen. Bij **Gelijk** verdwijnt de stip direct. Bij lokaal werken bewaart de index bovendien een SHA-256 van beide bestandsforks. De scan hergebruikt deze inhoudscontrole bij dezelfde bestandsidentiteit, grootte, wijzigingstijd en macOS-metadatatijd. Oude indices blijven leesbaar. De eerstvolgende scan vult de ontbrekende informatie aan.
 
 Tijdens lokaal werken toont de boom per map **Gelijk**, **Verschilt**, **Alleen lokaal** of **Onbekend**. Gelijk vereist overeenkomende paden, bestandstypen, inhoud, linkdoelen en aanmaak- en wijzigingstijden binnen de vergeleken mappen. Offline staat de vergelijkingstijd van de opgeslagen gegevens erbij. In de eerste fase toont **Lokaal** de werkmap via de symlink. Totaal telt dezelfde bestanden eenmaal.
 
