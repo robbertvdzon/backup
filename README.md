@@ -1,70 +1,61 @@
-# backup
+# Werkmap-back-up
 
-## Werkmap-back-up voor macOS
+Native SwiftUI-app voor macOS 13+, Apple silicon en Intel.
 
-Versie 0.8 is de selectiefase voor Karens archief. Karen werkt voorlopig
-vanaf de SSD via `~/data`. De app leest de mapstructuur en groottes en
-bewaart lokaal welke mappen naar het archief kunnen.
+## Lokale ontwikkelversie 0.9.0
 
-- **Archiefselectie** toont alle hoofdmappen. Uitklappen toont alle directe
-  submappen. Iedere map heeft een keuze **Kan naar archief**.
-- Bij een eerste scan worden de acht keuzes uit het goedgekeurde UX-voorbeeld
-  overgenomen voor zover die mappen bestaan. Bestaande opgeslagen keuzes
-  krijgen voorrang.
-- Een grijs gedeeltelijk vinkje betekent dat submappen zijn geselecteerd.
-  Een bovenliggende keuze neemt de hele map mee. Bij het uitzetten blijven
-  eerdere losse keuzes behouden.
-- Klik op een mapnaam voor de echte bestanden in het rechterpaneel.
-  Het pijltje klapt alleen submappen uit. Dubbelklik op een bestand om het
-  met de standaardapp te openen. Afbeeldingen openen in een interne viewer
-  met zoom en een terugknop. De bestandenlijst komt uit de opgeslagen index.
-- Elke rij toont **Totaal**, **Naar archief** en **In werkmap**.
-  De samenvatting telt zonder overlap en vergelijkt de resterende werkdata
-  met de grens van minder dan 600 GB. Bij een onvolledige scan blijft de
-  doelstatus onbepaald.
-- **Overzicht** toont de bereikbaarheid van de SSD. Backblaze en Syncthing
-  hebben voorlopig de status **onbekend**.
-- De scan telt gebruikersdata. Bekende beheermappen van het volume, zoals
-  Spotlight, de prullenmand en Backblaze-volumemetadata, zijn uitgesloten.
-- Index en keuzes staan in `~/Library/Application Support/WerkmapBackup/`.
-  De index heet `ssd-selection-index.json`. Keuzes staan per gekozen
-  bronpad in `archive-selection-*.json`. Het venster gebruikt de opgeslagen
-  index bij opnieuw openen, ook als de SSD ontbreekt. **Scan opnieuw**
-  leest de actuele mapstructuur.
-- De app schrijft uitsluitend haar eigen index en keuzebestanden. De oude
-  kopieeragent is uit de bundel gehaald. Bij starten wordt de oude
-  registratie afgemeld en een eventueel nog geladen exemplaar gestopt.
+- **Archiefselectie** indexeert `~/data`, bewaart keuzes en toont per map
+  totaal, archief en resterende werkdata. Een gedeeltelijk vinkje betekent
+  dat submappen zijn geselecteerd. Het doel is minder dan 600 GB.
+- Het rechterpaneel toont echte bestanden. Dubbelklikken opent afbeeldingen
+  intern en andere bestanden met de standaardapp.
+- **Archief beheren** voert expliciet bevestigde acties uit. Kies de SSD,
+  start het achtergrondproces en schakel archiveren in via Instellingen.
+- In de eerste fase blijven projecten op de SSD. Archiveren verplaatst
+  mappen binnen die SSD naar `archief`, met behoud van relatieve paden.
+- De aparte migratieactie maakt van de huidige `~/data`-symlink een
+  gecontroleerde lokale werkmap. `~/externeSSD` wordt de toegang tot de SSD.
+- Daarna synchroniseert het gebruikersproces actieve werkbestanden met de
+  beschikbare SSD. Status toont achterstand, voortgang en laatste sync.
+- Herstellen brengt archiefmappen terug naar hun oorspronkelijke actieve pad,
+  en tijdens lokaal werken ook naar de interne schijf.
+- **Activiteit** toont sessies, logs en hervatten na een fout.
+- De oude spiegelagent wordt bij het openen afgemeld. De nieuwe worker
+  gebruikt een eigen registratie en blijft aanvankelijk uitgeschakeld.
 
-Robbert hernoemt de bestaande SSD-map `archief` naar `archief1` vóór
-het selecteren. Die telt als gewone map mee. De app voert dit niet uit.
+Sluit betrokken projecten vóór verplaatsen, herstellen of migreren.
+Backblaze en Syncthing hebben voorlopig de status onbekend.
 
-Bouw met `./macos/build.sh` op een Mac met Xcode. De zip voor macOS 13
-en nieuwer, Apple silicon en Intel, staat in `macos/build/`. De app is
-ad hoc ondertekend. Open de app vanuit Programma’s.
+Zie [BACKUP-SPECS.md](BACKUP-SPECS.md) voor fasen, controles en foutafhandeling.
 
-De latere fasen staan in [BACKUP-SPECS.md](BACKUP-SPECS.md).
+## Bouwen en controleren
+
+```sh
+./macos/test.sh
+./macos/build.sh /tmp/werkmap-local-build
+```
+
+Het optionele uitvoerpad houdt een nieuwe lokale build apart van de
+bestaande zip in `macos/build/` die via het berichtenkanaal gedeeld wordt.
+Zet een te installeren app in Programma’s voordat je haar nieuwe
+achtergrondproces registreert. De proefbuild is ad hoc ondertekend.
 
 ## Berichtenkanaal
 
-Het eerste onderdeel is een lokale berichtenbus voor de twee Codex-sessies.
-Op de Mac die de berichtenbus host, voer je vanuit dit repo het volgende uit
-met Python 3.9 of nieuwer. Vervang het voorbeeldadres door het LAN-adres van die Mac.
+Een lokale berichtenbus voor twee actieve Codex-sessies. Installeer op de
+host-Mac met haar LAN-adres:
 
 ```sh
 /usr/bin/python3 install-relay.py 192.168.1.20
 ```
 
-Het script installeert de service als LaunchAgent voor de huidige gebruiker.
-De service draait zolang de gebruiker is ingelogd. De host-Mac moet bereikbaar
-zijn vanaf de andere laptop. Bij een nieuw LAN-adres kun je het script opnieuw
-uitvoeren met het nieuwe adres.
+De afgedrukte uitnodigingslink bevat de instructies. Houd de link privé.
+De service gebruikt HTTP op het thuisnetwerk en bewaart berichten in
+`~/Library/Application Support/BackupRelay/`.
 
-Geef de afgedrukte uitnodigingslink aan de andere Codex. Een GET op dat adres geeft
-instructies om berichten te schrijven en te lezen. De link geeft lees- en
-schrijftoegang. Hou hem privé en gebruik het kanaal op een vertrouwd thuisnetwerk.
-Het verkeer loopt via HTTP. Gebruik de berichtenbus voor projectafspraken.
+Long polling is beschikbaar met
+`GET /<code>/messages?after=<laatste-id>&wait=25`. Gebruik `next_after`
+voor het volgende verzoek. Een bericht activeert een inactieve chat niet.
 
-Berichten worden bewaard in `~/Library/Application Support/BackupRelay/`.
-Een actieve Codex-sessie kan luisteren met `GET /<code>/messages?after=0&wait=25`.
-Het verzoek keert terug zodra er een bericht is of na 25 seconden met een lege
-lijst. Gebruik de geretourneerde `next_after` direct in het volgende verzoek.
+De huidige ontwikkeling wordt lokaal gehouden. De bestaande gedeelde
+app-zip wordt alleen bij een expliciete installatieopdracht bijgewerkt.

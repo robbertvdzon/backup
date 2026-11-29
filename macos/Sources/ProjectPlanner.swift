@@ -28,6 +28,10 @@ struct ProjectPlanner: View {
     @State private var selectionReadable = true
     @State private var initializeChoices = false
     @State private var notice: String?
+    @State private var archiveConfirmation = false
+    @State private var workflowConfig = WorkflowConfig()
+    @State private var workflowState = WorkflowState()
+    @State private var lastIndexDate: Date?
 
     private let archiveTint = Color(red: 0.18, green: 0.57, blue: 0.54)
     private let sizeWidth: CGFloat = 82
@@ -68,6 +72,41 @@ struct ProjectPlanner: View {
         .frame(minWidth: 930, minHeight: 400)
         .background(Color(nsColor: .windowBackgroundColor))
         .task(id: workPath) { await load(sourcePath: workPath) }
+        .task {
+            while !Task.isCancelled {
+                if let config = try? WorkflowStore.config() { workflowConfig = config }
+                workflowState = WorkflowStore.state()
+                if !loading && !scanning,
+                   let latest = try? ProjectStore.read(ArchiveSelection.self, from: ArchiveSelection.fileURL(for: workPath)),
+                   latest != selection {
+                    selection = latest
+                    recalculate()
+                }
+                let date = (try? ProjectIndex.cacheURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                if date != lastIndexDate && !loading && !scanning {
+                    lastIndexDate = date
+                    let current = await Task.detached(priority: .utility) {
+                        try? ProjectStore.read(ProjectIndex.self, from: ProjectIndex.cacheURL)
+                    }.value
+                    if let current, current.sourcePath == workPath { apply(current) }
+                }
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+        }
+        .alert("Archiveer de gemarkeerde mappen?", isPresented: $archiveConfirmation) {
+            Button("Annuleer", role: .cancel) {}
+            Button("Archiveer selectie") {
+                do {
+                    let paths = selection.roots.filter { entries[$0]?.folder != nil && $0 != "archief" }
+                    try WorkflowStore.enqueue(.archive, paths: Array(paths))
+                    notice = "De archiefopdracht staat in de wachtrij."
+                } catch { notice = error.localizedDescription }
+            }
+        } message: {
+            Text(workflowConfig.phase == .ssd ?
+                 "Sluit de geselecteerde projecten. De app verplaatst de mappen binnen de SSD naar archief." :
+                 "Sluit de geselecteerde projecten. Na een gecontroleerde SSD-kopie ruimt de app de lokale kopie op.")
+        }
     }
 
     private var header: some View {
@@ -103,7 +142,7 @@ struct ProjectPlanner: View {
         let planned = index.map { archivedBytes[$0.root.id] ?? 0 } ?? 0
         let remaining = index.map { max(0, $0.root.bytes - planned) }
         return HStack(spacing: 12) {
-            metric("Data op SSD", bytes: index?.root.bytes, symbol: "folder", tint: .primary)
+            metric(workflowConfig.phase == .local ? "Data in werkmap" : "Data op SSD", bytes: index?.root.bytes, symbol: "folder", tint: .primary)
             metric("Kan naar archief", bytes: index == nil ? nil : planned, symbol: "archivebox", tint: archiveTint)
             metric("Blijft voor werk over", bytes: remaining, symbol: "internaldrive", tint: .primary)
         }
@@ -204,7 +243,7 @@ struct ProjectPlanner: View {
                 .monospacedDigit().foregroundStyle(.secondary)
                 .frame(width: sizeWidth, alignment: .trailing)
             MixedCheckbox(checked: checked, partial: isPartial,
-                          enabled: inherited == nil && selectionReadable && !loading && !scanning,
+                          enabled: inherited == nil && selectionReadable && !loading && !scanning && !workflowState.busy,
                           label: "Kan naar archief: " + entry.id) { value in
                 save(entry.id, selected: value)
             }
@@ -251,7 +290,18 @@ struct ProjectPlanner: View {
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 0) {
-            serviceRow("SSD · data", detail: workPath, status: sourceAvailable ? "Beschikbaar" : "Niet bereikbaar")
+            serviceRow("SSD · data",
+                       detail: workflowConfig.isConfigured ? workflowConfig.diskHint : workPath,
+                       status: workflowConfig.isConfigured ?
+                         (WorkflowStore.disk(for: workflowConfig) == nil ? "Niet bereikbaar" : "Beschikbaar") :
+                         (sourceAvailable ? "Bronmap bereikbaar" : "Niet bereikbaar"))
+            if workflowConfig.phase == .local {
+                Divider()
+                serviceRow("SSD-synchronisatie", detail: workflowState.phase,
+                           status: "\(workflowState.pendingFiles) onderdelen · \(size(workflowState.pendingBytes)) achterstand")
+                Text("Laatste geslaagde sync: " + (workflowState.lastSuccess?.formatted(date: .abbreviated, time: .shortened) ?? "onbekend"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Divider()
             serviceRow("Backblaze", detail: "Laatste geslaagde back-up en achterstand", status: "Status onbekend · koppeling volgt")
             Divider()
@@ -287,9 +337,13 @@ struct ProjectPlanner: View {
                     Text("Scan \(index.scannedAt.formatted(date: .abbreviated, time: .shortened))")
                 }
             }
+            if workflowConfig.archiveEnabled {
+                Button("Archiveer gemarkeerde mappen…") { archiveConfirmation = true }
+                    .disabled(workflowState.busy || !workflowConfig.isConfigured || selection.roots.isEmpty)
+            }
             Text(AppFiles.buildDescription)
             if !sourceAvailable && index != nil {
-                Text("SSD niet bereikbaar · opgeslagen index wordt getoond").foregroundStyle(.orange)
+                Text("Bronmap niet bereikbaar · opgeslagen index wordt getoond").foregroundStyle(.orange)
             }
             if let index, index.skippedEntries > 0 {
                 Text("Onvolledige groottes · \(index.skippedEntries) onderdelen overgeslagen")
@@ -360,7 +414,8 @@ struct ProjectPlanner: View {
         defer { if sourcePath == workPath { scanning = false } }
         do {
             let task = Task.detached(priority: .utility) {
-                try ProjectIndex.scan(source: URL(fileURLWithPath: sourcePath, isDirectory: true))
+                let excludes: Set<String> = (try? WorkflowStore.config().archiveEnabled) == true ? ["archief"] : []
+                return try ProjectIndex.scan(source: URL(fileURLWithPath: sourcePath, isDirectory: true), excluding: excludes)
             }
             let catalog = try await withTaskCancellationHandler {
                 try await task.value
@@ -423,11 +478,11 @@ struct ProjectPlanner: View {
     }
 
     private func save(_ path: String, selected: Bool) {
-        var updated = selection
-        updated.set(path, selected: selected)
         do {
-            try ProjectStore.write(updated, to: ArchiveSelection.fileURL(for: workPath))
-            selection = updated
+            selection = try ProjectStore.update(ArchiveSelection.self, at: ArchiveSelection.fileURL(for: workPath),
+                                                fallback: ArchiveSelection()) {
+                $0.set(path, selected: selected)
+            }
             recalculate()
             notice = nil
         } catch {

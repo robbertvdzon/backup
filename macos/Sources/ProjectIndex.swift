@@ -23,9 +23,9 @@ struct ProjectIndex: Codable {
 
     static let cacheURL = AppFiles.directory.appendingPathComponent("ssd-selection-index.json")
 
-    static func scan(source: URL) throws -> Self {
+    static func scan(source: URL, excluding: Set<String> = []) throws -> Self {
         let root = source.resolvingSymlinksInPath().standardizedFileURL
-        var scanner = Scanner()
+        var scanner = Scanner(excludedRoots: excluding)
         let catalog = try scanner.folder(root, relativePath: "")
         return Self(scannedAt: Date(), sourcePath: source.path, root: catalog,
                     skippedEntries: scanner.skippedEntries)
@@ -34,9 +34,10 @@ struct ProjectIndex: Codable {
     private struct Scanner {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]
         var skippedEntries = 0
+        var excludedRoots: Set<String>
         let volumeMetadata: Set<String> = [
             ".Spotlight-V100", ".Trashes", ".fseventsd", ".TemporaryItems",
-            ".DocumentRevisions-V100", ".DS_Store", ".VolumeIcon.icns", ".bzvol"
+            ".DocumentRevisions-V100", ".DS_Store", ".VolumeIcon.icns", ".bzvol", ".werkmap-archief.json"
         ]
 
         mutating func folder(_ url: URL, relativePath: String) throws -> ProjectFolder {
@@ -58,7 +59,7 @@ struct ProjectIndex: Codable {
             var incomplete = false
             for entry in entries {
                 try Task.checkCancellation()
-                if relativePath.isEmpty && volumeMetadata.contains(entry.lastPathComponent) { continue }
+                if relativePath.isEmpty && (volumeMetadata.contains(entry.lastPathComponent) || excludedRoots.contains(entry.lastPathComponent)) { continue }
                 guard let values = try? entry.resourceValues(forKeys: keys) else {
                     skippedEntries += 1
                     incomplete = true
@@ -125,6 +126,20 @@ enum ProjectStore {
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return nil
         }
+    }
+
+    static func update<Value: Codable>(_ type: Value.Type, at url: URL, fallback: Value,
+                                       change: (inout Value) -> Void) throws -> Value {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let descriptor = open(url.path + ".lock", O_CREAT | O_RDWR, 0o600)
+        guard descriptor >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { close(descriptor) }
+        guard flock(descriptor, LOCK_EX) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { flock(descriptor, LOCK_UN) }
+        var value = try read(type, from: url) ?? fallback
+        change(&value)
+        try write(value, to: url)
+        return value
     }
 
     static func write<Value: Encodable>(_ value: Value, to url: URL) throws {

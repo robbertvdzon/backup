@@ -2,7 +2,6 @@ import AppKit
 import ServiceManagement
 import SwiftUI
 
-@main
 struct BackupApp: App {
     @NSApplicationDelegateAdaptor(BackupAppDelegate.self) private var appDelegate
 
@@ -78,7 +77,7 @@ final class LegacyAgent: ObservableObject {
 
 struct SelectionApp: View {
     @StateObject private var legacy = LegacyAgent()
-    @State private var page = "selection"
+    @State private var page = CommandLine.arguments.contains("--show-workflow") ? "workflow" : "selection"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -87,11 +86,12 @@ struct SelectionApp: View {
                 Picker("Scherm", selection: $page) {
                     Text("Overzicht").tag("overview")
                     Text("Archiefselectie").tag("selection")
+                    Text("Archief beheren").tag("workflow")
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 260)
+                .frame(width: 400)
                 Spacer()
-                Text("Selectiefase").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+
             }
             .padding(.horizontal, 24).padding(.vertical, 12)
             Divider()
@@ -99,7 +99,8 @@ struct SelectionApp: View {
                 Text(warning).font(.callout).foregroundStyle(.orange).padding(12)
             }
             if legacy.checked {
-                ProjectPlanner(showOverview: page == "overview")
+                if page == "workflow" { WorkflowView() }
+                else { ProjectPlanner(showOverview: page == "overview") }
             } else {
                 ProgressView("Selectieversie voorbereiden…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -107,5 +108,9 @@ struct SelectionApp: View {
         }
         .frame(minWidth: 760, minHeight: 480)
         .task { legacy.stop() }
+        .onReceive(DistributedNotificationCenter.default().publisher(for: Notification.Name("nl.robbertvdzon.werkmapbackup.showWorkflow"))) { _ in
+            page = "workflow"
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 }
