@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 
 struct ProjectPlanner: View {
+    let showOverview: Bool
+
     private struct Entry: Identifiable {
         let id: String
         let name: String
@@ -14,19 +16,22 @@ struct ProjectPlanner: View {
         var expandable: Bool { folder.map { !$0.children.isEmpty || !$0.files.isEmpty } ?? false }
     }
 
-    @AppStorage("workPath") private var workPath = BackupLocations.defaultWorkPath
+    @AppStorage("selectionSourcePath") private var workPath = AppFiles.source
     @State private var index: ProjectIndex?
     @State private var entries: [String: Entry] = [:]
     @State private var selection = ArchiveSelection()
     @State private var expanded: Set<String> = []
+    @State private var archivedBytes: [String: Int64] = [:]
+    @State private var partialPaths: Set<String> = []
     @State private var loading = true
     @State private var scanning = false
     @State private var selectionReadable = true
+    @State private var initializeChoices = false
     @State private var notice: String?
 
     private let archiveTint = Color(red: 0.18, green: 0.57, blue: 0.54)
-    private let sizeWidth: CGFloat = 105
-    private let archiveWidth: CGFloat = 114
+    private let sizeWidth: CGFloat = 94
+    private let archiveWidth: CGFloat = 88
 
     private var rows: [Entry] {
         var result: [Entry] = []
@@ -35,9 +40,7 @@ struct ProjectPlanner: View {
                 if let entry = entries[child.id] { result.append(entry) }
                 if expanded.contains(child.id) { add(child) }
             }
-            for file in folder.files {
-                if let entry = entries[path(parent: folder.id, name: file.name)] { result.append(entry) }
-            }
+
         }
         if let index { add(index.root) }
         return result
@@ -47,11 +50,12 @@ struct ProjectPlanner: View {
         VStack(alignment: .leading, spacing: 18) {
             header
             summary
-            contents
+            goal
+            if showOverview { overview } else { contents }
             bottomBar
         }
         .padding(24)
-        .frame(minWidth: 590, minHeight: 420)
+        .frame(minWidth: 760, minHeight: 400)
         .background(Color(nsColor: .windowBackgroundColor))
         .task(id: workPath) { await load(sourcePath: workPath) }
     }
@@ -65,18 +69,20 @@ struct ProjectPlanner: View {
                 .background(archiveTint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text("Archiefplanning").font(.system(size: 25, weight: .semibold))
+                Text(showOverview ? "Karens bestanden" : "Wat kan naar het archief?").font(.system(size: 25, weight: .semibold))
                 Text((workPath as NSString).abbreviatingWithTildeInPath)
                     .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     .help(workPath)
             }
             Spacer(minLength: 8)
             if loading || scanning { ProgressView().controlSize(.small) }
+            Button("Kies SSD-map…", action: chooseSource)
+                .disabled(loading || scanning)
             Button {
                 let source = workPath
                 Task { await scan(sourcePath: source) }
             } label: {
-                Label(index == nil ? "Scan werkmap" : "Scan opnieuw", systemImage: "arrow.clockwise")
+                Label(index == nil ? "Scan SSD" : "Scan opnieuw", systemImage: "arrow.clockwise")
             }
             .controlSize(.large)
             .disabled(loading || scanning)
@@ -84,13 +90,12 @@ struct ProjectPlanner: View {
     }
 
     private var summary: some View {
-        let selectedEntries = selection.roots.compactMap { entries[$0] }
-        let planned = selectedEntries.reduce(Int64(0)) { $0 + ($1.bytes ?? 0) }
+        let planned = index.map { archivedBytes[$0.root.id] ?? 0 } ?? 0
         let remaining = index.map { max(0, $0.root.bytes - planned) }
         return HStack(spacing: 12) {
-            metric("Nu in werkmap", bytes: index?.root.bytes, symbol: "folder", tint: .primary)
-            metric("Naar archief", bytes: index == nil ? nil : planned, symbol: "archivebox", tint: archiveTint)
-            metric("Resterend", bytes: remaining, symbol: "internaldrive", tint: .primary)
+            metric("Data op SSD", bytes: index?.root.bytes, symbol: "folder", tint: .primary)
+            metric("Kan naar archief", bytes: index == nil ? nil : planned, symbol: "archivebox", tint: archiveTint)
+            metric("Blijft voor werk over", bytes: remaining, symbol: "internaldrive", tint: .primary)
         }
         .accessibilityElement(children: .contain)
     }
@@ -114,8 +119,10 @@ struct ProjectPlanner: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Text("Naam").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Grootte").frame(width: sizeWidth, alignment: .trailing)
-                Text("Archiveren").frame(width: archiveWidth)
+                Text("Totaal").frame(width: sizeWidth, alignment: .trailing)
+                Text("Naar archief").frame(width: sizeWidth, alignment: .trailing)
+                Text("In werkmap").frame(width: sizeWidth, alignment: .trailing)
+                Text("Kan naar archief").frame(width: archiveWidth)
             }
             .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             .padding(.horizontal, 16).frame(height: 35)
@@ -147,6 +154,8 @@ struct ProjectPlanner: View {
     private func entryRow(_ entry: Entry) -> some View {
         let inherited = selection.selectedParent(of: entry.id)
         let checked = inherited != nil || selection.paths.contains(entry.id)
+        let isPartial = !checked && partialPaths.contains(entry.id)
+        let amount = archivedBytes[entry.id] ?? 0
         return HStack(spacing: 12) {
             HStack(spacing: 7) {
                 if entry.expandable {
@@ -175,15 +184,18 @@ struct ProjectPlanner: View {
             Text(entry.bytes.map { (entry.incomplete ? "≥ " : "") + size($0) } ?? "—")
                 .monospacedDigit().foregroundStyle(.secondary)
                 .frame(width: sizeWidth, alignment: .trailing)
-            Toggle("Archiveer " + entry.id, isOn: Binding(
-                get: { checked },
-                set: { value in save(entry.id, selected: value) }
-            ))
-            .labelsHidden()
-            .toggleStyle(.checkbox)
-            .tint(archiveTint)
-            .disabled(inherited != nil || !selectionReadable || loading || scanning)
-            .help(inherited.map { "Inbegrepen via " + $0 } ?? "Neem op in het archiefplan")
+            Text(size(amount)).monospacedDigit().foregroundStyle(.secondary)
+                .frame(width: sizeWidth, alignment: .trailing)
+            Text(entry.bytes.map { size(max(0, $0 - amount)) } ?? "—")
+                .monospacedDigit().foregroundStyle(.secondary)
+                .frame(width: sizeWidth, alignment: .trailing)
+            MixedCheckbox(checked: checked, partial: isPartial,
+                          enabled: inherited == nil && selectionReadable && !loading && !scanning,
+                          label: "Kan naar archief: " + entry.id) { value in
+                save(entry.id, selected: value)
+            }
+            .help(inherited.map { "Inbegrepen via " + $0 } ??
+                  (isPartial ? "Er zijn submappen geselecteerd" : "Neem op in het archiefplan"))
             .frame(width: archiveWidth)
         }
         .font(.callout)
@@ -202,23 +214,85 @@ struct ProjectPlanner: View {
         }
     }
 
+    private var goal: some View {
+        let remaining = max(0, (index?.root.bytes ?? 0) - (archivedBytes[""] ?? 0))
+        let complete = index != nil && index?.root.incomplete == false
+        return HStack {
+            if index == nil {
+                Text("Scan de SSD om de ruimteverdeling te zien.")
+            } else if !complete {
+                Text("Scan onvolledig · doel nog niet te bepalen")
+            } else if remaining < 600_000_000_000 {
+                Label("Doel bereikt · " + size(600_000_000_000 - remaining) + " onder de grens",
+                      systemImage: "checkmark.circle.fill")
+            } else {
+                Text("Kies nog meer dan " + size(remaining - 600_000_000_000) + " voor archief")
+            }
+            Spacer()
+            Text("Doel: minder dan 600 GB").foregroundStyle(.secondary)
+        }
+        .font(.callout)
+        .foregroundStyle(complete && remaining < 600_000_000_000 ? archiveTint : .secondary)
+    }
+
+    private var overview: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            serviceRow("SSD · data", detail: workPath, status: sourceAvailable ? "Beschikbaar" : "Niet bereikbaar")
+            Divider()
+            serviceRow("Backblaze", detail: "Laatste geslaagde back-up en achterstand", status: "Status onbekend · koppeling volgt")
+            Divider()
+            serviceRow("Syncthing · Robberts MacBook", detail: "Verbinding en voortgang", status: "Status onbekend · koppeling volgt")
+            Spacer(minLength: 12)
+        }
+        .padding(18)
+        .background(PanelBackground())
+    }
+
+    private func serviceRow(_ title: String, detail: String, status: String) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title).font(.headline)
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Text(status).font(.callout).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 16)
+    }
+
+    private var sourceAvailable: Bool {
+        FileManager.default.fileExists(atPath: workPath)
+    }
+
     private var bottomBar: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Label("Je keuzes worden als planning bewaard", systemImage: "checkmark.circle")
+                Label("Archiefkeuzes worden automatisch bewaard", systemImage: "checkmark.circle")
                 Spacer()
                 if let index {
                     Text("Scan \(index.scannedAt.formatted(date: .abbreviated, time: .shortened))")
                 }
             }
-            .foregroundStyle(.secondary)
+            Text(AppFiles.buildDescription)
+            if !sourceAvailable && index != nil {
+                Text("SSD niet bereikbaar · opgeslagen index wordt getoond").foregroundStyle(.orange)
+            }
             if let index, index.skippedEntries > 0 {
-                Text("Schatting op basis van leesbare bestanden · \(index.skippedEntries) onderdelen overgeslagen")
+                Text("Onvolledige groottes · \(index.skippedEntries) onderdelen overgeslagen")
                     .foregroundStyle(.orange)
             }
             if let notice { Text(notice).foregroundStyle(.orange).textSelection(.enabled) }
         }
-        .font(.caption)
+        .font(.caption).foregroundStyle(.secondary)
+    }
+
+    private func chooseSource() {
+        let panel = NSOpenPanel()
+        panel.title = "Kies de SSD-map om archiefkeuzes te maken"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.directoryURL = URL(fileURLWithPath: workPath)
+        if panel.runModal() == .OK, let url = panel.url { workPath = url.path }
     }
 
     private func size(_ bytes: Int64) -> String {
@@ -238,13 +312,18 @@ struct ProjectPlanner: View {
         scanning = false
         index = nil
         entries = [:]
+        archivedBytes = [:]
+        partialPaths = []
         expanded = []
         notice = nil
         do {
-            selection = try ProjectStore.read(ArchiveSelection.self, from: ArchiveSelection.fileURL(for: sourcePath)) ?? .init()
+            let saved = try ProjectStore.read(ArchiveSelection.self, from: ArchiveSelection.fileURL(for: sourcePath))
+            initializeChoices = saved == nil
+            selection = saved ?? .init()
             selectionReadable = true
         } catch {
             selection = .init()
+            initializeChoices = false
             selectionReadable = false
             notice = "De opgeslagen planning kon niet worden gelezen."
         }
@@ -302,6 +381,29 @@ struct ProjectPlanner: View {
         collect(catalog.root, depth: 0)
         entries = lookup
         index = catalog
+        if initializeChoices && selectionReadable {
+            let previewChoices: Set<String> = [
+                "karen/Muziekschool", "karen/groene ezel", "karen/shirtsKV",
+                "karen/photoshop", "karen/Evelaer", "karen/bouwmedia",
+                "karen/Heemskerk Festival", "archief1"
+            ]
+            let initial = ArchiveSelection(paths: previewChoices.intersection(lookup.keys))
+            do {
+                try ProjectStore.write(initial, to: ArchiveSelection.fileURL(for: workPath))
+                selection = initial
+                initializeChoices = false
+            } catch {
+                notice = "De beginselectie kon niet worden opgeslagen: \(error.localizedDescription)"
+            }
+        }
+        recalculate()
+    }
+
+    private func recalculate() {
+        guard let index else { return }
+        let totals = ArchiveTotals(root: index.root, selection: selection)
+        archivedBytes = totals.bytesByPath
+        partialPaths = totals.partialPaths
     }
 
     private func save(_ path: String, selected: Bool) {
@@ -310,6 +412,7 @@ struct ProjectPlanner: View {
         do {
             try ProjectStore.write(updated, to: ArchiveSelection.fileURL(for: workPath))
             selection = updated
+            recalculate()
             notice = nil
         } catch {
             notice = "De keuze kon niet worden opgeslagen: \(error.localizedDescription)"
@@ -326,5 +429,41 @@ private struct PanelBackground: View {
                     .strokeBorder(Color(nsColor: .separatorColor).opacity(0.4))
                     .allowsHitTesting(false)
             }
+    }
+}
+
+private struct MixedCheckbox: NSViewRepresentable {
+    let checked: Bool
+    let partial: Bool
+    let enabled: Bool
+    let label: String
+    let changed: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(changed) }
+
+    func makeNSView(context: Context) -> NSButton {
+        let button = NSButton(checkboxWithTitle: "", target: context.coordinator,
+                              action: #selector(Coordinator.click(_:)))
+        button.allowsMixedState = true
+        button.setAccessibilityLabel(label)
+        return button
+    }
+
+    func updateNSView(_ button: NSButton, context: Context) {
+        context.coordinator.changed = changed
+        context.coordinator.nextValue = !checked
+        button.isEnabled = enabled
+        button.state = partial ? .mixed : checked ? .on : .off
+        button.contentTintColor = partial ? .secondaryLabelColor : .controlAccentColor
+        button.setAccessibilityLabel(label)
+    }
+
+    final class Coordinator: NSObject {
+        var changed: (Bool) -> Void
+        var nextValue = true
+        init(_ changed: @escaping (Bool) -> Void) { self.changed = changed }
+        @objc func click(_ sender: NSButton) {
+            changed(nextValue)
+        }
     }
 }

@@ -1,8 +1,27 @@
 # Back-up en archivering van Karens Mac
 
-Werkversie van 14 november 2026. De gewenste werkwijze staat hieronder. De
-waargenomen instellingen zijn een momentopname. De proef bepaalt welke
-controles de app als geslaagd mag tonen.
+Bijgewerkt op 29 november 2026.
+
+## Huidige bouwfase
+
+De app is voorlopig uitsluitend bedoeld om vanuit de SSD via `~/data`
+archiefkandidaten te registreren. De actuele frontend heeft een overzicht
+voor SSD/Backblaze/Syncthing en een archiefselectie. De overzichtsdiensten
+hebben nog geen echte Backblaze- of Syncthing-koppeling.
+
+De selectie bewaart een lokale scan en een lokaal keuzebestand. Per map
+zijn totaal, geselecteerd archief en resterende werkdata zichtbaar.
+Gedeeltelijke selectie verschijnt als een grijs gemengd vinkje. Uitklappen
+toont alle submappen. De app meldt of minder dan 600 GB werkdata overblijft.
+Een onvolledige scan krijgt geen geslaagde doelstatus.
+
+De app bevat geen uitvoerend back-upproces. Bij het upgraden wordt de oude
+agent gestopt en afgemeld. Kopiëren, archiveren, migratie en herstellen
+volgen nadat Karen voldoende archiefkandidaten heeft geselecteerd.
+De bestaande SSD-map `archief` wordt door Robbert naar `archief1` hernoemd.
+
+De volgende paragrafen bevatten eerdere uitgangspunten voor vervolgstappen.
+Ze zijn geen beschrijving van functies die in deze selectieversie actief zijn.
 
 ## Inrichting en dagelijks gebruik
 

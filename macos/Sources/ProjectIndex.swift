@@ -21,7 +21,7 @@ struct ProjectIndex: Codable {
     let root: ProjectFolder
     let skippedEntries: Int
 
-    static let cacheURL = AgentState.directory.appendingPathComponent("archive-work-index.json")
+    static let cacheURL = AppFiles.directory.appendingPathComponent("ssd-selection-index.json")
 
     static func scan(source: URL) throws -> Self {
         let root = source.resolvingSymlinksInPath().standardizedFileURL
@@ -91,7 +91,7 @@ struct ArchiveSelection: Codable, Equatable {
 
     static func fileURL(for sourcePath: String) -> URL {
         let digest = SHA256.hash(data: Data(sourcePath.utf8)).map { String(format: "%02x", $0) }.joined()
-        return AgentState.directory.appendingPathComponent("archive-selection-" + digest + ".json")
+        return AppFiles.directory.appendingPathComponent("archive-selection-" + digest + ".json")
     }
 
     func selectedParent(of path: String) -> String? {
@@ -126,5 +126,37 @@ enum ProjectStore {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
         try JSONEncoder().encode(value).write(to: url, options: .atomic)
+    }
+}
+
+struct ArchiveTotals {
+    var bytesByPath: [String: Int64] = [:]
+    var partialPaths: Set<String> = []
+
+    init(root: ProjectFolder, selection: ArchiveSelection) {
+        @discardableResult
+        func calculate(_ folder: ProjectFolder, inherited: Bool) -> (bytes: Int64, selected: Bool) {
+            let full = inherited || selection.paths.contains(folder.id)
+            var subtotal: Int64 = 0
+            var anySelected = full
+            for child in folder.children {
+                let result = calculate(child, inherited: full)
+                subtotal += result.bytes
+                anySelected = anySelected || result.selected
+            }
+            // Older archive plans may include individual files. Preserve their accounting.
+            for file in folder.files {
+                let path = folder.id.isEmpty ? file.name : folder.id + "/" + file.name
+                if full || selection.paths.contains(path) {
+                    subtotal += file.bytes ?? 0
+                    anySelected = true
+                }
+            }
+            let total = full ? folder.bytes : min(folder.bytes, subtotal)
+            bytesByPath[folder.id] = total
+            if anySelected && !full { partialPaths.insert(folder.id) }
+            return (total, anySelected)
+        }
+        calculate(root, inherited: false)
     }
 }
