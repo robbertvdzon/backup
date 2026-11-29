@@ -179,6 +179,8 @@ Deze punten worden na de testronde gezamenlijk opgepakt.
 - Na sluiten en heropenen zijn de geselecteerde submappen nog aangevinkt, maar ontbreekt het streepje `[−]` bij **Uitgeverij Linde** en, volgens de tester, ook bij **Galerie West**. Een bovenliggende map die zelf niet geselecteerd is, moet meteen een streepje tonen zodra een afstammeling geselecteerd is, ook als de map is ingeklapt. Test dit bij herstart met Linde/Binnenwerk en Linde/Omslagen beide aangevinkt en met een selectie onder het ingeklapte West.
 - Op hetzelfde scherm staat **Naar archief** na heropenen op 0 B terwijl onder meer **Atelier Noord** en **Festival aan Zee** volledig geselecteerd zijn. Bereken de geplande omvang en **Werkmap na selectie** bij openen uit de bewaarde selectie en de index, zonder dat de gebruiker eerst een vinkje hoeft te wijzigen.
 
+- Het instellingenvenster moet op Robberts MacBook zonder scrollen te bedienen zijn. In de fase **Archiveren op SSD** is alleen de kop **Synchronisatiemeldingen** zichtbaar en vallen de bijbehorende opties en de testbediening eronder buiten beeld. Controleer de indeling op dezelfde schermgrootte, ook in de fase **Lokaal werken**.
+
 ## Validatie
 
 `macos/test.sh` gebruikt uitsluitend tijdelijke mappen. Het controleert
