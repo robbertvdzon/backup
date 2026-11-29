@@ -165,7 +165,7 @@ struct WorkflowView: View {
         else { heading = config.phase == .local ? "Lokale werkmap" : (config.archiveEnabled ? "Klaar om te archiveren" : "Kies mappen voor het archief") }
 
         let connection = online ? "SSD gekoppeld" : "SSD losgekoppeld"
-        let automatic = config.testFolders?.automaticSync == false ? "Automatische sync uit" : "Automatische sync aan"
+        let automatic = !config.shouldSync ? "Automatische sync uit" : "Automatische sync aan"
         let context = config.phase == .local ? connection + " · " + automatic : connection
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
@@ -259,15 +259,24 @@ struct WorkflowView: View {
                 Toggle("Archiveren inschakelen", isOn: Binding(get: { config.archiveEnabled }, set: { enabled in
                     var changed = config; changed.archiveEnabled = enabled; saveConfig(changed)
                 })).disabled(state.busy || !config.isConfigured || !requests.isEmpty || (config.phase == .local && config.testFolders == nil))
-                if config.testFolders != nil && config.phase == .local {
-                    Toggle("Automatisch naar de SSD-map kopiëren", isOn: Binding(
-                        get: { config.testFolders?.automaticSync == true },
-                        set: { enabled in
-                            var changed = config
-                            changed.testFolders?.automaticSync = enabled
-                            saveConfig(changed)
+                HStack(spacing: 18) {
+                    if config.phase == .local {
+                        Picker("Werkmap scannen", selection: Binding(get: { config.workMinutes }, set: { minutes in
+                            var changed = config; changed.scanMinutes = minutes; saveConfig(changed)
+                        })) {
+                            ForEach(WorkflowConfig.scanIntervals, id: \.self) { Text($0 == 1 ? "Elke minuut" : "Elke \($0) min").tag($0) }
                         }
-                    )).disabled(state.busy || !requests.isEmpty)
+                    }
+                    Picker(config.phase == .ssd ? "SSD scannen" : "Archief scannen", selection: Binding(get: { config.archiveHours }, set: { hours in
+                        var changed = config; changed.archiveScanHours = hours; saveConfig(changed)
+                    })) {
+                        ForEach(WorkflowConfig.archiveIntervals, id: \.self) { Text("Elke \($0) uur").tag($0) }
+                    }
+                }.disabled(state.busy || !requests.isEmpty)
+                if config.phase == .local {
+                    Toggle("Synchroniseer na de scan", isOn: Binding(get: { config.shouldSync }, set: { enabled in
+                        var changed = config; changed.syncAfterScan = enabled; saveConfig(changed)
+                    })).disabled(state.busy || !requests.isEmpty)
                 }
                 if config.phase == .ssd {
                     Button("Overgang naar lokaal werken…") {

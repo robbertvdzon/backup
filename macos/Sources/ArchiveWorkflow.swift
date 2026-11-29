@@ -127,16 +127,21 @@ final class ArchiveWorkflow {
         }
     }
 
-    func sync(contentDifferences: Set<String> = []) throws {
+    func sync(plan: WorkSyncPlan? = nil) throws {
         guard config.phase == .local else { throw WorkflowError("Synchroniseren begint na de migratie naar lokaal werken.") }
         try directory(local)
         try validate()
         let localVolume = try local.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
         guard localVolume != config.volumeID else { throw WorkflowError("De werkmap staat nog op de SSD.") }
         try report("Synchroniseren", 0, 0)
-        try ArchiveFiles.sync(local, to: disk, contentDifferences: contentDifferences, verifyDisk: validate) { done, total in
-            try self.report("Synchroniseren", done, total)
+        let currentPlan: WorkSyncPlan
+        if let plan { currentPlan = plan }
+        else {
+            let work = try ProjectIndex.scan(source: local, excluding: ["archief"], verifyContents: true)
+            let mirror = try ProjectIndex.scan(source: disk, excluding: ["archief"], verifyContents: true)
+            currentPlan = WorkSyncPlan(work: work, disk: mirror)
         }
+        try currentPlan.apply(source: local, target: disk, verify: validate) { try self.report("Synchroniseren", $0, $1) }
     }
 
     func archive(paths: [String], id: UUID) throws {

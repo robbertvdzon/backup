@@ -19,6 +19,7 @@ struct ProjectFolder: Codable, Identifiable {
     let children: [ProjectFolder]
     var modified: String?
     var created: String?
+    var directoryIdentity: String?
     var changedSinceScan: Bool?
 
     func contentDifferences(from copy: ProjectFolder, into paths: inout Set<String>) {
@@ -45,9 +46,9 @@ struct ProjectIndex: Codable {
     static let cacheURL = AppFiles.directory.appendingPathComponent("ssd-selection-index.json")
 
     static func scan(source: URL, excluding: Set<String> = [], verifyContents: Bool = false,
-                     previous: ProjectIndex? = nil, scanningFile: ((String) throws -> Void)? = nil) throws -> Self {
+                     previous: ProjectIndex? = nil, revisit: Set<String>? = nil, scanningFile: ((String) throws -> Void)? = nil) throws -> Self {
         let root = source.resolvingSymlinksInPath().standardizedFileURL
-        var scanner = Scanner(excludedRoots: excluding, verifyContents: verifyContents, scanningFile: scanningFile)
+        var scanner = Scanner(excludedRoots: excluding, verifyContents: verifyContents, revisit: revisit, scanningFile: scanningFile)
         let catalog = try scanner.folder(root, relativePath: "", previous: previous?.sourcePath == source.path ? previous?.root : nil)
         return Self(scannedAt: Date(), sourcePath: source.path, root: catalog,
                     skippedEntries: scanner.skippedEntries)
@@ -58,6 +59,7 @@ struct ProjectIndex: Codable {
         var skippedEntries = 0
         var excludedRoots: Set<String>
         var verifyContents: Bool
+        var revisit: Set<String>?
         let scanningFile: ((String) throws -> Void)?
         let volumeMetadata: Set<String> = [
             ".Spotlight-V100", ".Trashes", ".fseventsd", ".TemporaryItems",
@@ -96,9 +98,16 @@ struct ProjectIndex: Codable {
                 if values.isSymbolicLink == true {
                     let times = try? FileTimes(entry)
                     let link = try? FileManager.default.destinationOfSymbolicLink(atPath: entry.path)
-                    files.append(.init(name: name, bytes: nil, modified: times?.modified, created: times?.created, digest: link.map { "link:" + $0 }))
+                    if verifyContents && (times == nil || link == nil) { skippedEntries += 1; incomplete = true }
+                    files.append(.init(name: name, bytes: nil, modified: times?.modified, created: times?.created, identity: times?.cacheKey, digest: link.map { "link:" + $0 }))
                 } else if values.isDirectory == true {
                     let path = relativePath.isEmpty ? name : relativePath + "/" + name
+                    if let revisit, !revisit.contains(path), let prior = priorChildren[name] {
+                        children.append(prior)
+                        bytes += prior.bytes
+                        incomplete = incomplete || prior.incomplete
+                        continue
+                    }
                     var child = try folder(entry, relativePath: path, previous: priorChildren[name])
                     if previous?.modified != nil && priorChildren[name] == nil { child.changedSinceScan = true }
                     children.append(child)
@@ -109,6 +118,7 @@ struct ProjectIndex: Codable {
                     bytes += count
                     let times = try? FileTimes(entry)
                     var digest: String?
+                    if verifyContents && times == nil { skippedEntries += 1; incomplete = true }
                     if verifyContents, let times {
                         if let prior = priorFiles[name], prior.identity == times.cacheKey, prior.bytes == count {
                             digest = prior.digest
@@ -144,7 +154,7 @@ struct ProjectIndex: Codable {
             }
             return ProjectFolder(id: relativePath, name: url.lastPathComponent, bytes: bytes,
                                  incomplete: incomplete || directoryTimes == nil || directoryTimes?.modified != (try? FileTimes(url).modified),
-                                 files: files, children: children, modified: directoryTimes?.modified, created: directoryTimes?.created, changedSinceScan: changed)
+                                 files: files, children: children, modified: directoryTimes?.modified, created: directoryTimes?.created, directoryIdentity: directoryTimes?.nodeID, changedSinceScan: changed)
         }
     }
 }

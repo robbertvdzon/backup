@@ -16,6 +16,7 @@ struct FileTimes {
     static func stamp(_ value: timespec) -> String { "\(value.tv_sec).\(value.tv_nsec)" }
     var modified: String { Self.stamp(info.st_mtimespec) }
     var created: String { Self.stamp(info.st_birthtimespec) }
+    var nodeID: String { "\(info.st_dev)/\(info.st_ino)" }
     var cacheKey: String {
         "\(info.st_dev)/\(info.st_ino)/\(info.st_size)/" + modified + "/" + Self.stamp(info.st_ctimespec)
     }
@@ -97,12 +98,6 @@ struct ArchiveInventory: Codable {
         }
         try walk(root, prefix: "")
         return Self(entries: entries)
-    }
-
-    func signature() throws -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        return SHA256.hash(data: try encoder.encode(entries)).map { String(format: "%02x", $0) }.joined()
     }
 }
 

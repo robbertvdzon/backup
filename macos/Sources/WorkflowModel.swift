@@ -9,6 +9,14 @@ struct WorkflowConfig: Codable, Equatable {
     var dataPath = AppFiles.source
     var aliasPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("externeSSD").path
     var testFolders: TestFolderPair?
+    var scanMinutes: Int?
+    var archiveScanHours: Int?
+    var syncAfterScan: Bool?
+    static let scanIntervals = [1, 5, 15, 30, 60]
+    static let archiveIntervals = [6, 12, 24, 48]
+    var workMinutes: Int { scanMinutes.flatMap { Self.scanIntervals.contains($0) ? $0 : nil } ?? 1 }
+    var archiveHours: Int { archiveScanHours.flatMap { Self.archiveIntervals.contains($0) ? $0 : nil } ?? 24 }
+    var shouldSync: Bool { syncAfterScan ?? testFolders?.automaticSync ?? true }
     var revision = UUID()
     var usesExampleFiles: Bool { AppFiles.testing && testFolders == nil }
     var workLimit: Int64 { usesExampleFiles ? 600_000 : 600_000_000_000 }
@@ -106,7 +114,7 @@ enum WorkflowStore {
         }
     }
 
-    static func enqueue(_ kind: WorkflowCommand.Kind, paths: [String] = []) throws {
+    @discardableResult static func enqueue(_ kind: WorkflowCommand.Kind, paths: [String] = []) throws -> UUID {
         let config = try self.config()
         guard config.isConfigured else { throw WorkflowError("Kies eerst de SSD in Instellingen.") }
         let command = WorkflowCommand(id: UUID(), created: Date(), kind: kind,
@@ -114,6 +122,7 @@ enum WorkflowStore {
                                       volumeID: config.volumeID, dataPath: config.dataPath)
         try ProjectStore.write(command, to: WorkflowCommand.directory
             .appendingPathComponent(command.created.timeIntervalSince1970.description + "-" + command.id.uuidString + ".json"))
+        return command.id
     }
 
     static func locked<Result>(_ action: () throws -> Result) throws -> Result {

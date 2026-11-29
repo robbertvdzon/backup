@@ -1,6 +1,6 @@
 # Werkmap, SSD en archief
 
-Bijgewerkt op 29 november 2026. De lokale ontwikkelversie is 0.13.1.
+Bijgewerkt op 29 november 2026. De lokale ontwikkelversie is 0.14.0.
 De versie op Karens Mac en de bestaande download worden afzonderlijk bijgewerkt.
 
 ## Fasen
@@ -75,13 +75,13 @@ Het aparte gebruikersproces start na registratie bij inloggen en blijft
 actief als het venster gesloten wordt. Het herkent de SSD aan haar UUID,
 opent het venster bij aansluiten en werkt zo nodig de `~/externeSSD`-link bij.
 
-- Iedere minuut de lokale bestandsmetadata en de actieve SSD-kopie vergelijken.
-- Na minstens een minuut zonder gedetecteerde wijzigingen synchroniseren.
-  Bij voortdurend wijzigen uiterlijk na vijf minuten een ronde starten.
+- Tijdens lokaal werken de werkmap en actieve SSD-boom eens per 1, 5, 15, 30 of 60 minuten scannen (standaard 1 minuut). Ongewijzigde bestanden hergebruiken hun opgeslagen inhoudscontrole.
+- **Synchroniseer na de scan** gebruikt de verschillen van de voltooide scan als kopieeropdracht. Dit geldt voor de geplande scan en **Scan mappen**. Zonder automatische sync blijft **Synchroniseer nu** beschikbaar. Die handmatige opdracht maakt een actuele vergelijking. Bij herstart of een andere SSD vervalt een voorbereide vergelijking.
+- Tijdens het kopiëren bron en bestemming controleren op wijzigingen. Na uitvoering alleen de betrokken SSD-mappen bijwerken in de index.
 - Bij aansluiten en herstart direct controleren.
 - Bestanden alleen naar de ingestelde, beschikbare SSD schrijven.
 - Zonder SSD de achterstand schatten met haar laatste opgeslagen index.
-- Dagelijks de volledige mapindex op de achtergrond actualiseren.
+- De archiefmap elke 6, 12, 24 of 48 uur actualiseren (standaard 24 uur). Tijdens de eerste fase geldt dit interval voor de hele SSD.
 - Per gewijzigde file eerst naar een tijdelijke doelfile kopiëren, inhoud
   controleren en vervolgens atomair publiceren.
 - Gewone lokale verwijderingen doorvoeren als afwezigheid in de werkmap.

@@ -2,7 +2,7 @@
 
 Native SwiftUI-app voor macOS 13+, Apple silicon en Intel.
 
-## Lokale ontwikkelversie 0.13.1
+## Lokale ontwikkelversie 0.14.0
 
 - Het **mappenscherm** indexeert `~/data`, bewaart keuzes en toont per map
   **Totaal**, **Lokaal**, **SSD** en **Archief**. Totaal telt een bestand per relatief pad eenmaal. De SSD-kolom omvat ook de archiefmap. Een gedeeltelijk vinkje betekent
@@ -18,6 +18,7 @@ Native SwiftUI-app voor macOS 13+, Apple silicon en Intel.
   gecontroleerde lokale werkmap. `~/externeSSD` wordt de toegang tot de SSD.
 - Daarna synchroniseert het gebruikersproces actieve werkbestanden met de
   beschikbare SSD. Status toont achterstand, voortgang en laatste sync.
+- In **Instellingen → Werkplek** kies je hoe vaak de werkmap en het archief worden gescand. Met **Synchroniseer na de scan** worden gevonden wijzigingen direct naar de gekoppelde SSD gekopieerd.
 - Herstellen brengt archiefmappen terug naar hun oorspronkelijke actieve pad,
   en tijdens lokaal werken ook naar de interne schijf.
 - **Activiteit** toont sessies, logs en hervatten na een fout.

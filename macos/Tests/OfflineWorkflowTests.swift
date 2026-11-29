@@ -154,6 +154,53 @@ struct OfflineWorkflowTests {
         worker.step()
         let changed = try Data(contentsOf: customSSD.appendingPathComponent("voorbeeld"))
         precondition(changed == Data("bijgewerkt".utf8))
+        var schedule = try WorkflowStore.config()
+        precondition(!schedule.shouldSync && schedule.workMinutes == 1 && schedule.archiveHours == 24)
+        schedule.scanMinutes = 15
+        schedule.archiveScanHours = 48
+        schedule.syncAfterScan = true
+        try WorkflowStore.save(schedule)
+        let savedSchedule = try WorkflowStore.config()
+        precondition(savedSchedule.workMinutes == 15 && savedSchedule.archiveHours == 48 && savedSchedule.shouldSync)
+        let edit = workLink.appendingPathComponent("na-scan")
+        let copyEdit = customSSD.appendingPathComponent("na-scan")
+        try sample.write(to: edit)
+        try WorkflowStore.enqueue(.scan)
+        worker.step()
+        precondition(WorkflowStore.queued().map(\.kind) == [.sync])
+        let scanned = try ProjectStore.read(ProjectIndex.self, from: ProjectIndex.cacheURL)!.scannedAt
+        // SSD target appeared after the scan. The prepared plan must not overwrite it.
+        try Data("tussendoor".utf8).write(to: copyEdit)
+        worker.step()
+        let preserved = try Data(contentsOf: copyEdit)
+        precondition(preserved == Data("tussendoor".utf8) && WorkflowStore.state().phase == "Fout")
+        try WorkflowStore.enqueue(.scan)
+        worker.step()
+        let rescan = try ProjectStore.read(ProjectIndex.self, from: ProjectIndex.cacheURL)!.scannedAt
+        worker.step()
+        let synced = try Data(contentsOf: copyEdit)
+        let localStamp = try ProjectStore.read(ProjectIndex.self, from: ProjectIndex.cacheURL)!.scannedAt
+        precondition(synced == sample && rescan != scanned && localStamp == rescan)
+        worker.step()
+        let idleStamp = try ProjectStore.read(ProjectIndex.self, from: ProjectIndex.cacheURL)!.scannedAt
+        precondition(idleStamp == rescan && WorkflowStore.state().pendingFiles == 0)
+        var clock = Date()
+        worker = WorkflowWorker(now: { clock })
+        schedule.syncAfterScan = false
+        try WorkflowStore.save(schedule)
+        try Data("handmatig".utf8).write(to: edit)
+        worker.step()
+        precondition(WorkflowStore.queued().isEmpty && WorkflowStore.state().pendingBytes > 0)
+        let scheduled = try ProjectStore.read(ProjectIndex.self, from: ProjectIndex.cacheURL)!.scannedAt
+        clock.addTimeInterval(15 * 60 - 1)
+        worker.step()
+        let early = try ProjectStore.read(ProjectIndex.self, from: ProjectIndex.cacheURL)!.scannedAt
+        precondition(early == scheduled)
+        clock.addTimeInterval(1)
+        worker.step()
+        let due = try ProjectStore.read(ProjectIndex.self, from: ProjectIndex.cacheURL)!.scannedAt
+        precondition(due > early && WorkflowStore.queued().isEmpty)
+        print("Scaninterval bewaard, scan direct gevolgd door sync, tussentijdse SSD-wijziging beschermd en werkmap eenmaal gelezen.")
         print("Werkpad met relatieve SSD-koppeling: opslaan, heropenen, migreren en lokaal synchroniseren geslaagd.")
         print("Eigen testmappen: indexeren, handmatige sync, ontkoppelen en reset met behoud van bestanden geslaagd.")
         print("Offline archiveren en herstellen, herstart, lokale sync, weekmelding en testreset geslaagd.")
