@@ -2,14 +2,14 @@
 
 Native SwiftUI-app voor macOS 13+, Apple silicon en Intel.
 
-## Lokale ontwikkelversie 0.11.1
+## Lokale ontwikkelversie 0.12.3
 
 - Het **mappenscherm** indexeert `~/data`, bewaart keuzes en toont per map
-  totaal, archief en resterende werkdata. Een gedeeltelijk vinkje betekent
+  **Totaal**, **Lokaal**, **SSD** en **Archief**. Totaal telt een bestand per relatief pad eenmaal. De SSD-kolom omvat ook de archiefmap. Een gedeeltelijk vinkje betekent
   dat submappen zijn geselecteerd. Het doel is minder dan 600 GB.
 - Het rechterpaneel toont echte bestanden. Dubbelklikken opent afbeeldingen
   intern en andere bestanden met de standaardapp.
-- De mappenlijst heeft de filters **Werkmap**, **Archief** en **Alles**. Kies de SSD,
+- De werkmap is altijd zichtbaar. **Toon archief** voegt de archiefinhoud toe aan dezelfde boom. Het vinkje staat aanvankelijk aan en de app onthoudt je keuze. Rode archiefdoosjes en tekst markeren gearchiveerde mappen. Kies de SSD,
   start het achtergrondproces en schakel archiveren in via Instellingen.
 - In de eerste fase blijven projecten op de SSD. Archiveren verplaatst
   mappen binnen die SSD naar `archief`, met behoud van relatieve paden.
@@ -56,7 +56,7 @@ Met de ingebouwde voorbeelden doorloop je ook de overgang vanaf de SSD:
 2. Schakel archiveren in onder het tandwiel. Koppel de test-SSD los met de
    schakelaar bovenin. Bevestig **Archiveer selectie** en koppel weer aan.
 3. Kies in Instellingen **Overgang naar lokaal werken** en bevestig.
-4. Koppel opnieuw los. Kies het filter **Archief**, markeer Zomerconcert en
+4. Koppel opnieuw los. Zet **Toon archief** aan, markeer Zomerconcert en
    kies **Zet terug in werkmap**. Koppel weer aan en controleer de werkmap.
 5. Open de testwerkmap in Finder via Instellingen om een bestand te wijzigen.
    **Activiteit** toont de synchronisatie. Met een losgekoppelde test-SSD kun je

@@ -227,6 +227,7 @@ enum ArchiveFiles {
                 try fm.createDirectory(at: out, withIntermediateDirectories: false)
             }
         }
+        try progress(0, changes.files)
         for (number, path) in changes.paths.enumerated() {
             let input = source.appendingPathComponent(path)
             let out = destination.appendingPathComponent(path)
@@ -245,24 +246,29 @@ enum ArchiveFiles {
         try verifyDisk()
     }
 
-    static func fingerprints(_ root: URL, excludingArchive: Bool = false) throws -> [String: String] {
+    static func fingerprints(_ root: URL, excludingArchive: Bool = false,
+                             progress: (Int, Int) throws -> Void = { _, _ in }) throws -> [String: String] {
         let inventory = try ArchiveInventory.scan(root, excludingArchive: excludingArchive)
         var values: [String: String] = [:]
+        let total = inventory.entries.count
+        try progress(0, total)
         for (path, entry) in inventory.entries {
             switch entry.kind {
             case .directory: values[path] = "directory"
             case .link: values[path] = "link:" + (entry.link ?? "")
             case .file: values[path] = try digest(root.appendingPathComponent(path))
             }
+            try progress(values.count, total)
         }
         return values
     }
 
-    static func verifyCopy(_ source: URL, target: URL) throws -> [String: String] {
-        let expected = try fingerprints(source)
-        let copied = try fingerprints(target)
+    static func verifyCopy(_ source: URL, target: URL,
+                           progress: (String, Int, Int) throws -> Void = { _, _, _ in }) throws -> [String: String] {
+        let expected = try fingerprints(source) { try progress("Bron controleren", $0, $1) }
+        let copied = try fingerprints(target) { try progress("Kopie controleren", $0, $1) }
         guard expected.allSatisfy({ copied[$0.key] == $0.value }),
-              try fingerprints(source) == expected else {
+              try fingerprints(source, progress: { try progress("Bron opnieuw controleren", $0, $1) }) == expected else {
             throw WorkflowError("De inhoudscontrole is mislukt of de bron is gewijzigd.")
         }
         return expected

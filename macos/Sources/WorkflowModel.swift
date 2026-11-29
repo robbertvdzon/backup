@@ -25,6 +25,8 @@ struct WorkflowState: Codable {
     var pendingFiles = 0
     var doneFiles = 0
     var totalFiles = 0
+    var lastCompletion: String?
+    var completedAt: Date?
     var lastSuccess: Date?
     var monitoringSince: Date?
     var lastReminder: Date?
@@ -53,6 +55,17 @@ struct WorkflowCommand: Codable, Identifiable {
     let volumeID: String
     let dataPath: String
 
+    var completion: String {
+        let subject = paths.count == 1 ? (paths[0] as NSString).lastPathComponent : "\(paths.count) mappen"
+        switch kind {
+        case .archive: return subject + " gearchiveerd"
+        case .restore: return subject + " teruggezet"
+        case .migrate: return "Overgang naar lokaal werken voltooid"
+        case .scan: return "Mappenlijst vernieuwd"
+        case .sync: return "Werkmap gesynchroniseerd"
+        }
+    }
+
     static let directory = AppFiles.directory.appendingPathComponent("requests")
 }
 
@@ -74,6 +87,7 @@ struct WorkflowError: LocalizedError {
 
 enum WorkflowStore {
     static let activeIndex = AppFiles.directory.appendingPathComponent("workflow-active-index.json")
+    static let diskIndex = AppFiles.directory.appendingPathComponent("workflow-disk-index.json")
     static let archiveIndex = AppFiles.directory.appendingPathComponent("workflow-archive-index.json")
 
     static func config() throws -> WorkflowConfig {
@@ -114,8 +128,8 @@ enum WorkflowStore {
         return try action()
     }
 
-    static func queued() -> [WorkflowCommand] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: WorkflowCommand.directory, includingPropertiesForKeys: nil)) ?? []
+    static func queued(in directory: URL = WorkflowCommand.directory) -> [WorkflowCommand] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "json" }.sorted { $0.path < $1.path }.compactMap {
             try? ProjectStore.read(WorkflowCommand.self, from: $0)
         }

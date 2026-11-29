@@ -93,6 +93,41 @@ struct ProjectIndex: Codable {
     }
 }
 
+/// One row per relative folder. A logical file uses the working size first, then its SSD copy,
+/// then the archived version. Stored bytes count each physical location separately.
+struct ProjectLocations: Identifiable {
+    let id: String
+    let name: String
+    let work: ProjectFolder?
+    let disk: ProjectFolder?
+    let archive: ProjectFolder?
+    let children: [ProjectLocations]
+    let total: Int64
+    var diskBytes: Int64 { (disk?.bytes ?? 0) + (archive?.bytes ?? 0) }
+    var incomplete: Bool { work?.incomplete == true || disk?.incomplete == true || archive?.incomplete == true }
+
+    init?(work: ProjectFolder?, disk: ProjectFolder?, archive: ProjectFolder?) {
+        guard let folder = work ?? disk ?? archive else { return nil }
+        id = folder.id
+        name = folder.name
+        self.work = work
+        self.disk = disk
+        self.archive = archive
+        func byName(_ folder: ProjectFolder?) -> [String: ProjectFolder] {
+            Dictionary(uniqueKeysWithValues: (folder?.children ?? []).map { ($0.name, $0) })
+        }
+        let working = byName(work), copies = byName(disk), stored = byName(archive)
+        children = Set(working.keys).union(copies.keys).union(stored.keys)
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            .compactMap { ProjectLocations(work: working[$0], disk: copies[$0], archive: stored[$0]) }
+        var sizes: [String: Int64] = [:]
+        for location in [archive, disk, work] {
+            for file in location?.files ?? [] { sizes[file.name] = file.bytes ?? 0 }
+        }
+        total = children.reduce(sizes.values.reduce(0, +)) { $0 + $1.total }
+    }
+}
+
 struct ArchiveSelection: Codable, Equatable {
     var paths: Set<String> = []
 

@@ -35,11 +35,22 @@ final class ArchiveWorkflow {
         return journalRoot.appendingPathComponent(id.uuidString + "-" + digest + ".json")
     }
 
+    private func fingerprints(_ url: URL, excludingArchive: Bool = false) throws -> [String: String] {
+        try ArchiveFiles.fingerprints(url, excludingArchive: excludingArchive) { done, total in
+            try self.report("Bestandsinhoud controleren", done, total)
+        }
+    }
+
     private func inode(_ url: URL) throws -> UInt64 {
         guard let value = try fm.attributesOfItem(atPath: url.path)[.systemFileNumber] as? NSNumber else {
             throw WorkflowError("Bestandsidentiteit kon niet worden gelezen.")
         }
         return value.uint64Value
+    }
+
+    private func absent(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) != 0 && errno == ENOENT
     }
 
     private func directory(_ url: URL) throws {
@@ -141,6 +152,14 @@ final class ArchiveWorkflow {
             let active = try ArchiveFiles.item(path, under: disk)
             let archived = try ArchiveFiles.item(path, under: archive)
             let source = try ArchiveFiles.item(path, under: local)
+            if journal.stage == "prepared", journal.inode == nil, absent(source), absent(active),
+               fm.fileExists(atPath: archived.path) {
+                try validate()
+                try directory(archived)
+                journal.stage = "done"
+                try ProjectStore.write(journal, to: file)
+                continue
+            }
 
             if journal.stage == "prepared" {
                 if let saved = journal.inode,
@@ -162,7 +181,8 @@ final class ArchiveWorkflow {
                         try ArchiveFiles.sync(source, to: active, excludingArchive: false, verifyDisk: validate) { done, total in
                             try self.report("SSD bijwerken: " + path, done, total)
                         }
-                        journal.expected = try ArchiveFiles.verifyCopy(source, target: active)
+                        try report("Archiefkopie controleren", 0, 0)
+                        journal.expected = try ArchiveFiles.verifyCopy(source, target: active, progress: report)
                     } else {
                         try directory(active)
                     }
@@ -185,7 +205,8 @@ final class ArchiveWorkflow {
                         try ArchiveFiles.sync(source, to: archived, excludingArchive: false, verifyDisk: validate) { done, total in
                             try self.report("Archief controleren: " + path, done, total)
                         }
-                        journal.expected = try ArchiveFiles.verifyCopy(source, target: archived)
+                        try report("Archiefkopie controleren", 0, 0)
+                        journal.expected = try ArchiveFiles.verifyCopy(source, target: archived, progress: report)
                         let temp = local.deletingLastPathComponent()
                             .appendingPathComponent(".werkmap-opruimen-" + id.uuidString + "-" + UUID().uuidString)
                         journal.temporary = temp.path
@@ -201,7 +222,7 @@ final class ArchiveWorkflow {
                     let temp = URL(fileURLWithPath: temporary)
                     if fm.fileExists(atPath: temp.path) {
                         guard let expected = journal.expected,
-                              try ArchiveFiles.fingerprints(temp) == expected else {
+                              try fingerprints(temp) == expected else {
                             // Keep changed data on the internal disk and restore its working path where possible.
                             if !fm.fileExists(atPath: source.path) { try move(temp, to: source) }
                             journal.stage = "diskMoved"
@@ -209,7 +230,7 @@ final class ArchiveWorkflow {
                             try ProjectStore.write(journal, to: file)
                             throw WorkflowError("De lokale map veranderde tijdens archiveren. De werkmap is behouden; probeer opnieuw.")
                         }
-                        let verified = try ArchiveFiles.fingerprints(archived)
+                        let verified = try fingerprints(archived)
                         guard journal.expected!.allSatisfy({ verified[$0.key] == $0.value }) else {
                             throw WorkflowError("Archiefcontrole mislukt. De lokale kopie is behouden op " + temporary)
                         }
@@ -237,6 +258,15 @@ final class ArchiveWorkflow {
             if journal.stage == "done" { continue }
             let archived = try ArchiveFiles.item(path, under: archive)
             let active = try ArchiveFiles.item(path, under: disk)
+            if journal.stage == "prepared", journal.inode == nil, journal.temporary == nil,
+               absent(archived), fm.fileExists(atPath: active.path) {
+                try validate()
+                try directory(active)
+                if config.phase == .local { try directory(ArchiveFiles.item(path, under: local)) }
+                journal.stage = "done"
+                try ProjectStore.write(journal, to: file)
+                continue
+            }
             try report("Herstellen: " + path, 0, 0)
             if journal.stage == "prepared" {
                 if let saved = journal.inode, !fm.fileExists(atPath: archived.path), (try? inode(active)) == saved {
@@ -253,7 +283,8 @@ final class ArchiveWorkflow {
                         try ArchiveFiles.sync(archived, to: staging, excludingArchive: false, exact: true, verifyDisk: validate) { done, total in
                             try self.report("Herstel voorbereiden: " + path, done, total)
                         }
-                        journal.expected = try ArchiveFiles.verifyCopy(archived, target: staging)
+                        try report("Herstelkopie controleren", 0, 0)
+                        journal.expected = try ArchiveFiles.verifyCopy(archived, target: staging, progress: report)
                     }
                     if fm.fileExists(atPath: active.path) {
                         try directory(active)
@@ -273,19 +304,19 @@ final class ArchiveWorkflow {
                 guard let expected = journal.expected, let temporary = journal.temporary else {
                     throw WorkflowError("De voorbereide herstelkopie ontbreekt. Bekijk het bewerkingslog.")
                 }
-                let latest = try ArchiveFiles.fingerprints(active)
+                let latest = try fingerprints(active)
                 guard expected.allSatisfy({ latest[$0.key] == $0.value }) else {
                     throw WorkflowError("De SSD-map veranderde tijdens herstellen. De voorbereide lokale kopie is behouden.")
                 }
                 let staging = URL(fileURLWithPath: temporary)
                 if fm.fileExists(atPath: staging.path) {
-                    let available = try ArchiveFiles.fingerprints(staging)
+                    let available = try fingerprints(staging)
                     guard available.allSatisfy({ expected[$0.key] == $0.value }) else {
                         throw WorkflowError("De voorbereide herstelkopie is gewijzigd.")
                     }
                     try mergeMove(staging, to: target)
                 }
-                let published = try ArchiveFiles.fingerprints(target)
+                let published = try fingerprints(target)
                 guard expected.allSatisfy({ published[$0.key] == $0.value }) else {
                     throw WorkflowError("De lokale herstelkopie is onvolledig. Bekijk het log.")
                 }
@@ -338,9 +369,10 @@ final class ArchiveWorkflow {
             try ArchiveFiles.sync(disk, to: staging, exact: true, verifyDisk: validate) { done, total in
                 try self.report("Werkmap voorbereiden", done, total)
             }
-            let expected = try ArchiveFiles.fingerprints(disk, excludingArchive: true)
-            guard try ArchiveFiles.fingerprints(staging) == expected,
-                  try ArchiveFiles.fingerprints(disk, excludingArchive: true) == expected else {
+            try report("Migratiekopie controleren", 0, 0)
+            let expected = try fingerprints(disk, excludingArchive: true)
+            guard try fingerprints(staging) == expected,
+                  try fingerprints(disk, excludingArchive: true) == expected else {
                 throw WorkflowError("De werkdata veranderde tijdens de migratie. Sluit projecten en probeer opnieuw.")
             }
             journal.inode = try inode(staging)
@@ -349,9 +381,10 @@ final class ArchiveWorkflow {
             try ProjectStore.write(journal, to: file)
         }
         if journal.stage == "switching" && fm.fileExists(atPath: staging.path) {
-            let fresh = try ArchiveFiles.fingerprints(disk, excludingArchive: true)
-            guard try ArchiveFiles.fingerprints(staging) == fresh,
-                  try ArchiveFiles.fingerprints(disk, excludingArchive: true) == fresh else {
+            try report("Migratiekopie afronden", 0, 0)
+            let fresh = try fingerprints(disk, excludingArchive: true)
+            guard try fingerprints(staging) == fresh,
+                  try fingerprints(disk, excludingArchive: true) == fresh else {
                 journal.stage = "prepared"
                 try ProjectStore.write(journal, to: file)
                 throw WorkflowError("De SSD is gewijzigd tijdens de onderbreking. Sluit projecten en probeer de migratie opnieuw.")

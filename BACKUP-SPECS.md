@@ -1,6 +1,6 @@
 # Werkmap, SSD en archief
 
-Bijgewerkt op 29 november 2026. De lokale ontwikkelversie is 0.11.1.
+Bijgewerkt op 29 november 2026. De lokale ontwikkelversie is 0.12.3.
 De versie op Karens Mac en de bestaande download worden afzonderlijk bijgewerkt.
 
 ## Fasen
@@ -12,7 +12,7 @@ naar het externe volume. De app indexeert de mappen en bestandsmetadata,
 bewaart de index lokaal en onthoudt de archiefkeuzes. Tot archiveren expliciet
 is ingeschakeld, blijven deze keuzes een planning.
 
-De boom heeft per map **Totaal**, **Naar archief** en **In werkmap**.
+De boom toont altijd de werkmap. Het vinkje **Toon archief** staat aanvankelijk aan, wordt onthouden en voegt archiefmappen op hetzelfde relatieve pad samen. De kolommen tonen **Totaal**, **Lokaal**, **SSD** en **Archief**. Totaal neemt per relatief bestandspad de actieve werkversie, anders de SSD-kopie, anders de archiefversie. SSD omvat zowel de actieve kopie als het archief. In de SSD-fase is Lokaal nul. Offline gebruikt de app de laatst bekende SSD-index. Boven de boom blijft de geplande omvang na het archiveren en terugzetten zichtbaar.
 Een gemengd vinkje toont dat submappen zijn geselecteerd. Uitklappen toont
 alle directe submappen. De samenvatting meldt wanneer minder dan 600 GB
 actieve data overblijft. Bij een onvolledige scan blijft de doelstatus
@@ -123,7 +123,7 @@ voor die mappen verwijderd.
 
 ## Status, sessies en herstel na fouten
 
-Het mappenscherm heeft filters voor werkdata, archief en alles. De
+Het mappenscherm kan de archiefinhoud in de werkmapboom tonen of verbergen. De
 lijst gebruikt opgeslagen indices. **Index vernieuwen** vraagt een
 actuele scan aan. Het statusscherm toont de lopende fase, voortgang,
 achterstand en laatste geslaagde synchronisatie.

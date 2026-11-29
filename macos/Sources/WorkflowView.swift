@@ -10,6 +10,8 @@ struct WorkflowView: View {
     @State private var config = WorkflowConfig()
     @State private var state = WorkflowState()
     @State private var active: ProjectIndex?
+    @State private var diskCatalog: ProjectIndex?
+    @State private var failed: [WorkflowCommand] = []
     @State private var archive: ProjectIndex?
     @State private var sessions: [WorkflowSession] = []
     @State private var requests: [WorkflowCommand] = []
@@ -59,7 +61,6 @@ struct WorkflowView: View {
                         catch { notice = error.localizedDescription }
                     })).toggleStyle(.switch).disabled(state.busy)
                 }
-                Button { panel = .activity } label: { Label("Activiteit", systemImage: "waveform.path.ecg") }
                 Button {
                     draftSSD = savedSSD
                     draftWork = savedWork
@@ -68,8 +69,13 @@ struct WorkflowView: View {
                 } label: { Image(systemName: "gearshape") }
                     .accessibilityLabel("Instellingen").help("Instellingen")
             }
-            ProjectPlanner(active: active, archive: archive, config: config, busy: state.busy || initialLoad || scanning,
-                           online: online, requests: requests) { kind, selected in
+            operationStatus
+            ProjectPlanner(active: active, mirror: diskCatalog, archive: archive, config: config, busy: state.busy || initialLoad || scanning,
+                           online: online, requests: requests, enableArchive: {
+                var changed = config
+                changed.archiveEnabled = true
+                saveConfig(changed)
+            }) { kind, selected in
                 paths = selected
                 confirmation = kind
             }
@@ -89,19 +95,9 @@ struct WorkflowView: View {
                 }.font(.callout)
             }
             HStack {
-                Button { panel = .activity } label: {
-                    HStack(spacing: 6) {
-                        Circle().fill(online ? Color.teal : Color.secondary).frame(width: 7, height: 7)
-                        Text(!config.isConfigured ? "SSD nog niet ingesteld" : online ? "SSD gekoppeld" : "SSD losgekoppeld")
-                        if state.busy || scanning { ProgressView().controlSize(.mini) }
-                        if state.busy { Text("· " + state.phase) }
-                        else if config.phase == .local { Text("· " + size(state.pendingBytes) + " te kopiëren") }
-                    }
-                }.buttonStyle(.plain)
                 if !online, let catalog = archive ?? active {
-                    Text("· Index van " + catalog.scannedAt.formatted(date: .abbreviated, time: .shortened)).lineLimit(1)
+                    Text("Index van " + catalog.scannedAt.formatted(date: .abbreviated, time: .shortened)).lineLimit(1)
                 }
-                if !requests.isEmpty { Text("· Wachtrij (\(requests.count))") }
                 Spacer()
                 Button { scan() } label: { Label("Vernieuw index", systemImage: "arrow.clockwise") }
                     .disabled(state.busy || scanning || (config.isConfigured && !online && config.phase == .ssd))
@@ -147,9 +143,52 @@ struct WorkflowView: View {
         .task {
             while !Task.isCancelled {
                 await refresh()
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds((state.busy || !requests.isEmpty) ? 300 : 1000)) } catch { return }
             }
         }
+    }
+
+    private var operationStatus: some View {
+        let error = ["Fout", "Bewerking vraagt aandacht"].contains(state.phase)
+        let running = state.busy || scanning || initialLoad
+        let pending = requests.first
+        let heading: String
+        if scanning || initialLoad { heading = "Mappenlijst laden" }
+        else if state.busy || error { heading = state.phase }
+        else if let pending { heading = online ? title(pending.kind) + " staat klaar" : "Opdracht wacht op de SSD" }
+        else if !config.isConfigured { heading = "Kies een SSD in Instellingen" }
+        else if !runnerActive { heading = "Achtergrondproces staat uit" }
+        else if !online { heading = "SSD losgekoppeld" }
+        else if config.phase == .local && state.pendingFiles > 0 { heading = size(state.pendingBytes) + " te kopiëren" }
+        else if let last = state.lastCompletion { heading = last }
+        else { heading = config.phase == .local ? "Lokale werkmap" : (config.archiveEnabled ? "Klaar om te archiveren" : "Kies mappen voor het archief") }
+
+        let connection = online ? "SSD gekoppeld" : "SSD losgekoppeld"
+        let automatic = config.testFolders?.automaticSync == false ? "Automatische sync uit" : "Automatische sync aan"
+        let context = config.phase == .local ? connection + " · " + automatic : connection
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                if running { ProgressView().controlSize(.small) }
+                else { Image(systemName: error ? "exclamationmark.triangle.fill" : pending != nil || state.pendingFiles > 0 ? "clock" : online ? "checkmark.circle.fill" : "externaldrive")
+                    .foregroundStyle(error ? Color.orange : online ? .teal : .secondary) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(heading).font(.callout.weight(.semibold)).lineLimit(2)
+                    Text(error ? state.detail : context).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer()
+                if running && state.totalFiles > 0 {
+                    Text("\(state.doneFiles) van \(state.totalFiles) onderdelen").font(.caption).monospacedDigit()
+                } else if heading == state.lastCompletion, let date = state.completedAt {
+                    Text(date, style: .time).font(.caption).foregroundStyle(.secondary)
+                }
+                Button { panel = .activity } label: { Label("Activiteit", systemImage: "waveform.path.ecg") }
+            }
+            if state.busy && state.totalFiles > 0 {
+                ProgressView(value: Double(state.doneFiles), total: Double(state.totalFiles)).tint(.teal)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background((error ? Color.orange : Color.teal).opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var status: some View {
@@ -164,6 +203,10 @@ struct WorkflowView: View {
             }
             ForEach(requests) { item in
                 Text("Wachtrij · " + title(item.kind) + " " + item.paths.joined(separator: ", ")).lineLimit(2)
+            }
+            ForEach(failed) { item in
+                Button("Hervat " + title(item.kind).lowercased() + " · " + item.paths.joined(separator: ", ")) { retry(item.id) }
+                    .disabled(state.busy)
             }
             Text("Backblaze en Syncthing · status onbekend").foregroundStyle(.secondary)
         }.font(.callout)
@@ -445,15 +488,17 @@ struct WorkflowView: View {
         let archivePath = config.diskHint + "/archief"
         let cache = ProjectIndex.cacheURL
         let archived = WorkflowStore.archiveIndex
+        let mirror = WorkflowStore.diskIndex
         let oldDates = indexDates
         let first = initialLoad
         let result = await Task.detached(priority: .utility) {
             func changed(_ url: URL) -> (Date?, ProjectIndex?, Bool) {
-                let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                // URL resource values can retain the timestamp of the previous inode after an atomic replacement.
+                let date = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
                 let update = first || oldDates[url] != date
                 return (date, update ? try? ProjectStore.read(ProjectIndex.self, from: url) : nil, update)
             }
-            return (changed(cache), changed(archived), WorkflowStore.sessions())
+            return (changed(cache), changed(archived), WorkflowStore.sessions(), changed(mirror), WorkflowStore.queued(in: WorkflowCommand.directory.appendingPathComponent("failed")))
         }.value
         guard !Task.isCancelled else { return }
         if result.0.2 {
@@ -464,6 +509,11 @@ struct WorkflowView: View {
             archive = result.1.1.flatMap { $0.volumeID == identifier || ($0.volumeID == nil && $0.sourcePath == archivePath) ? $0 : nil }
             indexDates[archived] = result.1.0
         }
+        if result.3.2 {
+            diskCatalog = result.3.1.flatMap { $0.volumeID == identifier ? $0 : nil }
+            indexDates[mirror] = result.3.0
+        }
+        failed = result.4
         sessions = result.2
         if initialLoad {
             initialLoad = false

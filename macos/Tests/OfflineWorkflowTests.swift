@@ -95,6 +95,22 @@ struct OfflineWorkflowTests {
         try WorkflowStore.enqueue(.restore, paths: ["nested"])
         worker.step()
         precondition(fm.fileExists(atPath: nested.appendingPathComponent("briefing").path))
+        // A second confirmation from a stale window must converge without blocking automatic sync.
+        try WorkflowStore.enqueue(.restore, paths: ["nested"])
+        worker.step()
+        precondition(WorkflowStore.state().phase == "Gereed")
+        for _ in 0..<2 {
+            try WorkflowStore.enqueue(.archive, paths: ["nested"])
+            worker.step()
+            precondition(WorkflowStore.state().phase == "Gereed")
+        }
+        let activeIndex = try ProjectStore.read(ProjectIndex.self, from: ProjectIndex.cacheURL)!
+        let mirror = try ProjectStore.read(ProjectIndex.self, from: WorkflowStore.diskIndex)!
+        let stored = try ProjectStore.read(ProjectIndex.self, from: WorkflowStore.archiveIndex)!
+        let library = ProjectLocations(work: activeIndex.root, disk: mirror.root, archive: stored.root)!
+        precondition(library.total == 2 * sample.count && library.diskBytes == 2 * sample.count)
+        precondition(library.work?.bytes == Int64(sample.count) && library.archive?.bytes == Int64(sample.count))
+        precondition(library.children.filter { $0.name == "nested" }.count == 1)
         try TestWorkspace.reset()
         for folder in [customSSD, customWork] {
             let retained = try Data(contentsOf: folder.appendingPathComponent("voorbeeld"))

@@ -8,6 +8,42 @@ struct FolderFiles: View {
     let source: String
     var available = true
 
+    var mirrorFolder: ProjectFolder?
+    var mirrorSource: String
+    var archivedFolder: ProjectFolder?
+    var archiveSource: String
+    var archiveAvailable: Bool
+
+    private struct Entry: Identifiable {
+        let file: ProjectFolder.File
+        let root: URL
+        let url: URL
+        let archived: Bool
+        let available: Bool
+        var id: String { url.path }
+    }
+
+    private var files: [Entry] {
+        func entries(_ folder: ProjectFolder?, _ path: String, archived: Bool, reachable: Bool) -> [Entry] {
+            guard let folder else { return [] }
+            let root = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+            let dir = root.appendingPathComponent(folder.id, isDirectory: true)
+            return folder.files.map {
+                Entry(file: $0, root: root, url: dir.appendingPathComponent($0.name).standardizedFileURL,
+                      archived: archived, available: reachable)
+            }
+        }
+        let workingNames = Set(folder?.files.map(\.name) ?? [])
+        let extras = entries(mirrorFolder, mirrorSource, archived: false, reachable: archiveAvailable)
+            .filter { !workingNames.contains($0.file.name) }
+        let all = entries(folder, source, archived: false, reachable: available) + extras +
+            entries(archivedFolder, archiveSource, archived: true, reachable: archiveAvailable)
+        return all.sorted {
+            let order = $0.file.name.localizedStandardCompare($1.file.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+    }
+
     @State private var selected: String?
     @State private var preview: URL?
     @State private var notice: String?
@@ -16,19 +52,20 @@ struct FolderFiles: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("Bestanden").font(.headline)
-                if let folder {
-                    Text(folder.id.isEmpty ? source : folder.id)
+                if let folder = folder ?? archivedFolder ?? mirrorFolder {
+                    let root = self.folder != nil ? source : archivedFolder != nil ? archiveSource : mirrorSource
+                    Text(folder.id.isEmpty ? root : folder.id)
                         .font(.caption).foregroundStyle(.secondary)
                         .lineLimit(2).truncationMode(.middle)
-                        .help(folder.id.isEmpty ? source : source + "/" + folder.id)
+                        .help(folder.id.isEmpty ? root : root + "/" + folder.id)
                 }
             }
             .padding(14)
             Divider()
             if let preview {
                 ImagePreview(url: preview) { self.preview = nil }
-            } else if let folder {
-                if folder.files.isEmpty {
+            } else if folder != nil || archivedFolder != nil || mirrorFolder != nil {
+                if files.isEmpty {
                     Text("Geen bestanden in deze map")
                         .foregroundStyle(.secondary).font(.callout)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -42,12 +79,14 @@ struct FolderFiles: View {
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(folder.files, id: \.name) { file in
+                            ForEach(files) { entry in
+                                let file = entry.file
                                 HStack(spacing: 8) {
                                     Image(systemName: isImage(file.name) ? "photo" : "doc")
                                         .foregroundStyle(.secondary).frame(width: 18)
                                     Text(file.name).lineLimit(1).truncationMode(.middle)
                                         .help(file.name)
+                                    if entry.archived { Image(systemName: "archivebox.fill").foregroundStyle(.red).help("In archief") }
                                     Spacer(minLength: 5)
                                     Text(file.bytes.map {
                                         ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)
@@ -56,16 +95,16 @@ struct FolderFiles: View {
                                 }
                                 .font(.callout)
                                 .padding(.horizontal, 14).frame(height: 35)
-                                .background(selected == file.name ? Color.accentColor.opacity(0.12) : .clear)
+                                .background(selected == entry.id ? Color.accentColor.opacity(0.12) : .clear)
                                 .contentShape(Rectangle())
-                                .onTapGesture(count: 2) { open(file, in: folder) }
-                                .onTapGesture { selected = file.name }
+                                .onTapGesture(count: 2) { open(entry) }
+                                .onTapGesture { selected = entry.id }
                                 .accessibilityElement(children: .combine)
                                 .accessibilityAddTraits(.isButton)
-                                .accessibilityAction(named: Text("Open bestand")) { open(file, in: folder) }
+                                .accessibilityAction(named: Text("Open bestand")) { open(entry) }
                                 .contextMenu {
-                                    Button("Open") { open(file, in: folder) }
-                                    Button("Toon in Finder") { reveal(file, in: folder) }
+                                    Button("Open") { open(entry) }
+                                    Button("Toon in Finder") { reveal(entry) }
                                 }
                                 Divider().padding(.horizontal, 14)
                             }
@@ -94,11 +133,10 @@ struct FolderFiles: View {
         return UTType(filenameExtension: ext)?.conforms(to: .image) == true
     }
 
-    private func fileURL(_ file: ProjectFolder.File, in folder: ProjectFolder) -> URL? {
-        guard available else { notice = "Koppel de SSD om dit bestand te openen."; return nil }
-        let root = URL(fileURLWithPath: source, isDirectory: true).standardizedFileURL
-        let directory = folder.id.isEmpty ? root : root.appendingPathComponent(folder.id)
-        let url = directory.appendingPathComponent(file.name).standardizedFileURL
+    private func fileURL(_ entry: Entry) -> URL? {
+        guard entry.available else { notice = "Koppel de SSD om dit bestand te openen."; return nil }
+        let url = entry.url
+        let root = entry.root
         guard url.path.hasPrefix(root.path + "/"),
               FileManager.default.fileExists(atPath: url.path) else {
             notice = "Bestand niet bereikbaar. Controleer de SSD of scan opnieuw."
@@ -107,19 +145,19 @@ struct FolderFiles: View {
         return url
     }
 
-    private func open(_ file: ProjectFolder.File, in folder: ProjectFolder) {
-        selected = file.name
-        guard let url = fileURL(file, in: folder) else { return }
+    private func open(_ entry: Entry) {
+        selected = entry.id
+        guard let url = fileURL(entry) else { return }
         notice = nil
-        if isImage(file.name) {
+        if isImage(entry.file.name) {
             preview = url
         } else if !NSWorkspace.shared.open(url) {
             notice = "Dit bestand kon niet worden geopend. Controleer of een geschikte app is geïnstalleerd."
         }
     }
 
-    private func reveal(_ file: ProjectFolder.File, in folder: ProjectFolder) {
-        guard let url = fileURL(file, in: folder) else { return }
+    private func reveal(_ entry: Entry) {
+        guard let url = fileURL(entry) else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 }

@@ -24,6 +24,7 @@ final class WorkflowWorker {
     private var state = WorkflowStore.state()
     private var nextProbe = Date.distantPast
     private var lastDisk: String?
+    private var diskSignature: String?
     private var signature: String?
     private var changedAt = Date.distantPast
     private var pendingSince: Date?
@@ -130,6 +131,10 @@ final class WorkflowWorker {
             if let disk, Date() >= nextIndex { try refreshIndexes(config: config, disk: disk) }
             return
         }
+        state.busy = true
+        defer { state.busy = false }
+        state.doneFiles = 0
+        state.totalFiles = 0
         state.phase = "Wijzigingen scannen"
         try writeState()
         let source = try ArchiveInventory.scan(URL(fileURLWithPath: config.dataPath), excludingArchive: true)
@@ -137,6 +142,9 @@ final class WorkflowWorker {
         let target: ArchiveInventory
         if let disk {
             target = try ArchiveInventory.scan(disk, excludingArchive: true)
+            let latest = try target.signature()
+            if diskSignature != latest && Date() < nextIndex { try refreshDiskIndex(config: config, disk: disk) }
+            diskSignature = latest
             try ProjectStore.write(SSDSnapshot(volumeID: config.volumeID, inventory: target), to: targetURL)
         } else {
             let cached = try ProjectStore.read(SSDSnapshot.self, from: targetURL)
@@ -147,6 +155,7 @@ final class WorkflowWorker {
         state.pendingBytes = pending.bytes
         let newSignature = try source.signature()
         if signature != newSignature {
+            if Date() < nextIndex { try refreshActive(config: config, disk: disk) }
             signature = newSignature
             changedAt = Date()
             if pendingSince == nil { pendingSince = Date() }
@@ -166,6 +175,7 @@ final class WorkflowWorker {
             state.phase = "Klaar voor synchronisatie"
             state.detail = "Start de kopie via Synchroniseer nu, of schakel automatische synchronisatie in."
         } else if (quiet || maximumWait || Date().timeIntervalSince(lastRun) >= 3600) && pending.files > 0 {
+            state.phase = "Synchronisatie ingepland"
             try WorkflowStore.enqueue(.sync)
         } else {
             state.phase = pending.files == 0 ? "Bijgewerkt" : "Wijzigingen verzameld"
@@ -243,6 +253,8 @@ final class WorkflowWorker {
         state.doneFiles = 0
         state.totalFiles = 0
         state.detail = ""
+        state.phase = "Opdracht voorbereiden"
+        try writeState()
         do {
             try WorkflowStore.locked {
                 let current = try WorkflowStore.config()
@@ -252,6 +264,7 @@ final class WorkflowWorker {
                 let engine = ArchiveWorkflow(config: current, disk: disk, validate: {
                     try WorkflowStore.verify(disk, config: current)
                 }) { phase, done, total in
+                    let phaseChanged = phase != self.state.phase
                     self.state.phase = phase
                     self.state.doneFiles = done
                     self.state.totalFiles = total
@@ -259,7 +272,7 @@ final class WorkflowWorker {
                         session.log.append(phase)
                         try ProjectStore.write(session, to: sessionURL)
                     }
-                    if Date().timeIntervalSince(self.lastWrite) > 0.5 || done == total {
+                    if phaseChanged || Date().timeIntervalSince(self.lastWrite) > 0.25 || done == total {
                         try self.writeState()
                         self.lastWrite = Date()
                     }
@@ -292,6 +305,8 @@ final class WorkflowWorker {
             state.phase = "Gereed"
             state.detail = ""
             try FileManager.default.removeItem(at: file)
+            state.lastCompletion = command.completion
+            state.completedAt = Date()
         } catch {
             session.result = "Mislukt"
             session.log.append(error.localizedDescription)
@@ -332,13 +347,28 @@ final class WorkflowWorker {
         try ProjectStore.write(active, to: ProjectIndex.cacheURL)
     }
 
+    private func refreshDiskIndex(config: WorkflowConfig, disk: URL) throws {
+        var catalog = try ProjectIndex.scan(source: disk, excluding: ["archief"])
+        try WorkflowStore.verify(disk, config: config)
+        catalog.volumeID = config.volumeID
+        try ProjectStore.write(catalog, to: WorkflowStore.diskIndex)
+    }
+
     private func refreshIndexes(config: WorkflowConfig, disk: URL) throws {
+        let previous = (state.phase, state.busy, state.doneFiles, state.totalFiles)
+        state.phase = "Mappenlijst vernieuwen"
+        state.busy = true
+        state.doneFiles = 0
+        state.totalFiles = 0
+        try writeState()
+        defer { (state.phase, state.busy, state.doneFiles, state.totalFiles) = previous }
         try WorkflowStore.verify(disk, config: config)
         let source = URL(fileURLWithPath: config.dataPath)
         if config.phase == .ssd && source.resolvingSymlinksInPath().standardizedFileURL.path != disk.standardizedFileURL.path {
             throw WorkflowError("~/data verwijst niet naar de ingestelde SSD.")
         }
         try refreshActive(config: config, disk: disk)
+        if config.phase == .local { try refreshDiskIndex(config: config, disk: disk) }
         let archive = disk.appendingPathComponent("archief")
         if FileManager.default.fileExists(atPath: archive.path) {
             var catalog = try ProjectIndex.scan(source: archive)
