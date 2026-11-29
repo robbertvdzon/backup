@@ -2,7 +2,7 @@
 
 Native SwiftUI-app voor macOS 13+, Apple silicon en Intel.
 
-## Lokale ontwikkelversie 0.14.1
+## Lokale ontwikkelversie 0.14.2
 
 - Het **mappenscherm** indexeert `~/data`, bewaart keuzes en toont per map
   **Totaal**, **Lokaal**, **SSD** en **Archief**. Totaal telt een bestand per relatief pad eenmaal. De SSD-kolom omvat ook de archiefmap. Een gedeeltelijk vinkje betekent

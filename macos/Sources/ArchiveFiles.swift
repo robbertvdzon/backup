@@ -74,7 +74,7 @@ struct ArchiveInventory: Codable {
         func walk(_ directory: URL, prefix: String) throws {
             for item in try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys)) {
                 let name = item.lastPathComponent
-                if prefix.isEmpty && (metadata.contains(name) || excludingArchive && name == "archief") { continue }
+                if prefix.isEmpty && excludingArchive && (metadata.contains(name) || name == "archief") { continue }
                 let path = prefix.isEmpty ? name : prefix + "/" + name
                 let values = try item.resourceValues(forKeys: keys)
                 let times = try FileTimes(item)

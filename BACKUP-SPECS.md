@@ -1,6 +1,6 @@
 # Werkmap, SSD en archief
 
-Bijgewerkt op 29 november 2026. De lokale ontwikkelversie is 0.14.1.
+Bijgewerkt op 29 november 2026. De lokale ontwikkelversie is 0.14.2.
 De versie op Karens Mac en de bestaande download worden afzonderlijk bijgewerkt.
 
 ## Fasen
@@ -184,6 +184,16 @@ De gedeeltelijke vinkjes en de omvang van de archiefselectie komen bij openen ui
 archiveren, herstellen, lokale migratie, synchronisatie, behoud van
 SSD-files bij lokale verwijdering, lege mappen, hervatten na onderbreking,
 verouderde migratiekopieën en geneste archief/herstelacties.
+
+Voor 0.14.2 is de native interface getest met een afzonderlijke werkmap en
+een gemount APFS-schijfbestand. De proef omvatte annuleren, gemengde selecties
+na heropenen, verplaatsen op de SSD, migreren, offline herstellen via de
+wachtrij, handmatige en automatische sync, en archiveren van een nieuw project.
+Bij een volle SSD bleven de oude doelversie en de lokale bron behouden. De
+kopie slaagde na vrijmaken van ruimte. Een verborgen projectmap met een naam
+als `.TemporaryItems` gaat mee bij kopiëren, controleren en herstellen.
+Bij normale start zonder worker is een bestaande selectie gecontroleerd
+met een index van 26.000 bestanden.
 
 Registratie van de nieuwe LaunchAgent en de volledige UX zijn nog niet
 op Karens Mac beproefd. De lokale ontwikkelversie wordt pas na een

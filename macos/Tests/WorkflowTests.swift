@@ -74,6 +74,17 @@ struct WorkflowTests {
         try engine(config).restore(paths: ["karen/a"], id: UUID())
         let restored = try String(contentsOf: data.appendingPathComponent("karen/a/werk"), encoding: .utf8)
         precondition(restored == "nieuw")
+        // Volume housekeeping names are valid user data inside an archived project.
+        let hidden = data.appendingPathComponent("Ontwerp/.TemporaryItems/proef.txt")
+        try fm.createDirectory(at: hidden.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("originele proef".utf8).write(to: hidden)
+        let hiddenArchive = disk.appendingPathComponent("archief/Ontwerp/.TemporaryItems/proef.txt")
+        try engine(config).archive(paths: ["Ontwerp"], id: UUID())
+        let savedProof = try Data(contentsOf: hiddenArchive)
+        precondition(savedProof == Data("originele proef".utf8))
+        try engine(config).restore(paths: ["Ontwerp"], id: UUID())
+        let restoredProof = try Data(contentsOf: hidden)
+        precondition(restoredProof == savedProof)
         // Archive a child, then its parent; restore the child and then its remaining parent.
         try fm.createDirectory(at: data.appendingPathComponent("karen/b"), withIntermediateDirectories: true)
         try Data("tweede project".utf8).write(to: data.appendingPathComponent("karen/b/werk"))

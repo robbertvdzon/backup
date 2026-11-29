@@ -516,7 +516,11 @@ struct WorkflowView: View {
                     if let disk { try WorkflowStore.verify(disk, config: current) }
                     return (work, copy)
                 }.value
-                guard config.revision == current.revision, (config.isConfigured ? config.dataPath : planningPath) == path || AppFiles.testing else { return }
+                let currentPath = AppFiles.testing || config.isConfigured ? config.dataPath : planningPath
+                // Selection-only installations may have no workflow.json yet. Their default
+                // configuration has a fresh revision on each status poll during a long scan.
+                guard currentPath == path, config.isConfigured == current.isConfigured,
+                      !current.isConfigured || config.revision == current.revision else { return }
                 if let copy {
                     try ProjectStore.write(copy, to: WorkflowStore.diskIndex)
                     diskCatalog = copy
