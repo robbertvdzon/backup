@@ -8,7 +8,11 @@ struct WorkflowConfig: Codable, Equatable {
     var diskHint = ""
     var dataPath = AppFiles.source
     var aliasPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("externeSSD").path
+    var testFolders: TestFolderPair?
     var revision = UUID()
+    var usesExampleFiles: Bool { AppFiles.testing && testFolders == nil }
+    var workLimit: Int64 { usesExampleFiles ? 600_000 : 600_000_000_000 }
+    var limitText: String { usesExampleFiles ? "600 kB" : "600 GB" }
 
     static let url = AppFiles.directory.appendingPathComponent("workflow.json")
     var isConfigured: Bool { !volumeID.isEmpty && !diskHint.isEmpty }
@@ -25,6 +29,7 @@ struct WorkflowState: Codable {
     var monitoringSince: Date?
     var lastReminder: Date?
     var monitoredVolume: String?
+    var monitoredDataPath: String?
 
     func reminderDue(at now: Date) -> Bool {
         guard let baseline = lastSuccess ?? monitoringSince,
@@ -119,7 +124,7 @@ enum WorkflowStore {
     static func disk(for config: WorkflowConfig) -> URL? {
         guard config.isConfigured else { return nil }
         if AppFiles.testing {
-            return (try? TestWorkspace.validate(config)) == nil ? nil : TestWorkspace.disk
+            return (try? TestWorkspace.validate(config)) == nil ? nil : URL(fileURLWithPath: config.diskHint, isDirectory: true)
         }
         return FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeUUIDStringKey])?
             .first { url in
@@ -129,7 +134,7 @@ enum WorkflowStore {
 
     static func verify(_ root: URL, config: WorkflowConfig) throws {
         if AppFiles.testing {
-            guard root.standardizedFileURL.path == TestWorkspace.disk.standardizedFileURL.path else {
+            guard root.standardizedFileURL.path == URL(fileURLWithPath: config.diskHint).standardizedFileURL.path else {
                 throw WorkflowError("Onbekende testschijf.")
             }
             try TestWorkspace.validate(config)

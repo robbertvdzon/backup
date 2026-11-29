@@ -1,6 +1,6 @@
 # Werkmap, SSD en archief
 
-Bijgewerkt op 29 november 2026. De lokale ontwikkelversie is 0.10.0.
+Bijgewerkt op 29 november 2026. De lokale ontwikkelversie is 0.11.0.
 De versie op Karens Mac en de bestaande download worden afzonderlijk bijgewerkt.
 
 ## Fasen
@@ -142,7 +142,7 @@ eenmaal per 24 uur een macOS-melding, met toestemming voor meldingen.
 De aparte testomgeving gebruikt dezelfde worker en bestandsbewerkingen met
 een SSD-map, eigen index, instellingen en wachtrij. Loskoppelen maakt het
 gesimuleerde mountpad onbereikbaar. De ruimtegrens is in deze omgeving
-600 kB. Begin opnieuw verwijdert uitsluitend de gemarkeerde oefenomgeving.
+600 kB voor de voorbeeldbestanden en 600 GB voor eigen testmappen. Bij eigen mappen is de bestaande werkmap de lokale bron. De SSD-map en werkmap worden aan hun mapidentiteit herkend. Automatisch kopiëren staat aanvankelijk uit. Begin opnieuw verwijdert uitsluitend de gemarkeerde oefenomgeving.
 
 **Activiteit** toont recente uitvoeringen en hun log. Opdrachten, sessies,
 journalen en status staan in

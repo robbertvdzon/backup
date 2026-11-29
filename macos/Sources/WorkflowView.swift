@@ -19,6 +19,9 @@ struct WorkflowView: View {
     @State private var migrateAfterDismiss = false
     @State private var confirmation: WorkflowCommand.Kind?
     @State private var paths: [String] = []
+    @State private var draftSSD = ""
+    @State private var draftWork = ""
+    @State private var applyingFolders = false
     @State private var confirmReset = false
     @State private var serviceStatus = SMAppService.Status.notRegistered
     @State private var notificationStatus = UNAuthorizationStatus.notDetermined
@@ -111,7 +114,7 @@ struct WorkflowView: View {
             .alert("Testomgeving opnieuw beginnen?", isPresented: $confirmReset) {
                 Button("Annuleer", role: .cancel) {}
                 Button("Begin opnieuw", role: .destructive) { panel = nil; reset() }
-            } message: { Text("De testbestanden, keuzes en opdrachten in de testomgeving worden vervangen door de oorspronkelijke voorbeelden.") }
+            } message: { Text(config.testFolders == nil ? "De testbestanden, keuzes en opdrachten worden vervangen door de oorspronkelijke voorbeelden." : "De oefeninstellingen en wachtrij worden gewist en de voorbeeldbestanden worden geopend. Je eigen SSD-map en werkmap blijven bewaard.") }
         }
         .alert(confirmation == .migrate ? "Overgaan naar lokaal werken?" : confirmation == .restore ? "Selectie terugzetten?" : "Selectie archiveren?", isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
@@ -158,6 +161,17 @@ struct WorkflowView: View {
 
     private var settings: some View {
         Form {
+            if AppFiles.testing {
+                Section("Eigen testmappen") {
+                    folderField("SSD-map", value: $draftSSD)
+                    folderField("Lokale werkmap", value: $draftWork)
+                    Button("Gebruik deze mappen") { applyFolders() }
+                        .disabled(applyingFolders || state.busy || scanning || !requests.isEmpty ||
+                                  (config.testFolders != nil && expanded(draftSSD) == config.diskHint && expanded(draftWork) == config.dataPath))
+                    Text("De app leest de lokale werkmap en toont hoeveel er naar de SSD-map kan worden gekopieerd.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Section("Werkplek") {
                 LabeledContent("Fase", value: phase)
                 LabeledContent(AppFiles.testing ? "Test-SSD" : "SSD", value: config.diskHint.isEmpty ? "Nog niet gekozen" : config.diskHint)
@@ -177,7 +191,17 @@ struct WorkflowView: View {
                 if !runnerActive { Button(serviceStatus == .requiresApproval ? "Keur achtergrondproces goed…" : "Start achtergrondproces") { activate() }.disabled(!config.isConfigured) }
                 Toggle("Archiveren inschakelen", isOn: Binding(get: { config.archiveEnabled }, set: { enabled in
                     var changed = config; changed.archiveEnabled = enabled; saveConfig(changed)
-                })).disabled(state.busy || !config.isConfigured || !requests.isEmpty || config.phase == .local)
+                })).disabled(state.busy || !config.isConfigured || !requests.isEmpty || (config.phase == .local && config.testFolders == nil))
+                if config.testFolders != nil {
+                    Toggle("Automatisch naar de SSD-map kopiëren", isOn: Binding(
+                        get: { config.testFolders?.automaticSync == true },
+                        set: { enabled in
+                            var changed = config
+                            changed.testFolders?.automaticSync = enabled
+                            saveConfig(changed)
+                        }
+                    )).disabled(state.busy || !requests.isEmpty)
+                }
                 if config.phase == .ssd {
                     Button("Overgang naar lokaal werken…") {
                         paths = []
@@ -202,7 +226,7 @@ struct WorkflowView: View {
             }
             Section("Testomgeving") {
                 if AppFiles.testing {
-                    Button("Toon testwerkmap in Finder") { NSWorkspace.shared.open(TestWorkspace.local) }
+                    Button("Toon testwerkmap in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: config.dataPath)) }
                         .disabled(config.phase == .ssd && !online)
                     if config.phase == .local {
                         Button("Simuleer acht dagen zonder sync") {
@@ -210,7 +234,7 @@ struct WorkflowView: View {
                             panel = nil
                         }.disabled(online || state.busy)
                     }
-                    Button("Begin opnieuw…") { confirmReset = true }.disabled(state.busy || scanning)
+                    Button("Begin opnieuw…") { confirmReset = true }.disabled(state.busy || scanning || applyingFolders)
                 } else {
                     Button("Open testomgeving") {
                         let setup = NSWorkspace.OpenConfiguration()
@@ -223,7 +247,48 @@ struct WorkflowView: View {
                 }
             }
         }.formStyle(.grouped)
+        .onAppear {
+            draftSSD = config.testFolders == nil ? "~/ssd" : (config.diskHint as NSString).abbreviatingWithTildeInPath
+            draftWork = config.testFolders == nil ? "~/data" : (config.dataPath as NSString).abbreviatingWithTildeInPath
+        }
     }
+
+    private func folderField(_ title: String, value: Binding<String>) -> some View {
+        HStack {
+            TextField(title, text: value)
+            Button("Kies…") {
+                let picker = NSOpenPanel()
+                picker.title = title
+                picker.canChooseFiles = false
+                picker.canChooseDirectories = true
+                picker.directoryURL = URL(fileURLWithPath: expanded(value.wrappedValue), isDirectory: true)
+                if picker.runModal() == .OK, let url = picker.url { value.wrappedValue = url.path }
+            }.accessibilityLabel("Kies " + title.lowercased())
+        }
+    }
+
+    private func expanded(_ path: String) -> String { (path as NSString).expandingTildeInPath }
+
+    private func applyFolders() {
+        let ssd = expanded(draftSSD)
+        let work = expanded(draftWork)
+        guard ssd.hasPrefix("/"), work.hasPrefix("/") else { notice = "Vul twee volledige mappaden in."; return }
+        applyingFolders = true
+        Task {
+            defer { applyingFolders = false }
+            do {
+                try await TestRunner.shared.chooseFolders(ssd: URL(fileURLWithPath: ssd), work: URL(fileURLWithPath: work))
+                initialLoad = true
+                indexDates = [:]
+                active = nil
+                archive = nil
+                await refresh()
+                notice = "Testmappen ingesteld."
+                panel = nil
+            } catch { notice = error.localizedDescription }
+        }
+    }
+
     private var activity: some View {
         HSplitView {
             List(selection: $selectedSession) {

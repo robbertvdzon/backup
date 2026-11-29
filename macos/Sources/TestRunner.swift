@@ -28,11 +28,19 @@ final class TestRunner: @unchecked Sendable {
         queue.async { self.worker?.simulateMissedWeek() }
     }
 
+    func chooseFolders(ssd: URL, work: URL) async throws {
+        try await changeWorkspace { try TestWorkspace.chooseFolders(ssd: ssd, work: work) }
+    }
+
     func reset() async throws {
+        try await changeWorkspace { try TestWorkspace.reset() }
+    }
+
+    private func changeWorkspace(_ change: @escaping @Sendable () throws -> Void) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 do {
-                    try TestWorkspace.reset()
+                    try change()
                     self.worker = WorkflowWorker()
                     self.worker?.step()
                     continuation.resume()

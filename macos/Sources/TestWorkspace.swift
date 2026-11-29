@@ -1,5 +1,28 @@
 import AppKit
 
+/// Device and inode identify a chosen directory even on case-insensitive volumes.
+struct TestDirectoryID: Codable, Equatable {
+    let device: UInt64
+    let inode: UInt64
+
+    init(_ url: URL, followingLinks: Bool = false) throws {
+        var info = stat()
+        let status = followingLinks ? stat(url.path, &info) : lstat(url.path, &info)
+        guard status == 0, (info.st_mode & S_IFMT) == S_IFDIR else {
+            throw WorkflowError("Kies een bestaande map: " + url.path)
+        }
+        device = UInt64(UInt32(bitPattern: info.st_dev))
+        inode = UInt64(info.st_ino)
+    }
+}
+
+struct TestFolderPair: Codable, Equatable {
+    let diskID: TestDirectoryID
+    let workID: TestDirectoryID
+    var connected = true
+    var automaticSync = false
+}
+
 enum TestWorkspace {
     static let disk = AppFiles.testRoot.appendingPathComponent("Test-SSD", isDirectory: true)
     static let detached = AppFiles.testRoot.appendingPathComponent("Test-SSD (losgekoppeld)", isDirectory: true)
@@ -29,6 +52,14 @@ enum TestWorkspace {
     }
 
     static func validate(_ config: WorkflowConfig) throws {
+        if let pair = config.testFolders {
+            guard AppFiles.testing, pair.connected,
+                  try TestDirectoryID(URL(fileURLWithPath: config.diskHint)) == pair.diskID,
+                  try TestDirectoryID(URL(fileURLWithPath: config.dataPath)) == pair.workID else {
+                throw WorkflowError("De gekozen testmappen zijn niet gekoppeld of zijn vervangen.")
+            }
+            return
+        }
         guard AppFiles.testing, config.diskHint == disk.path, config.dataPath == local.path,
               config.aliasPath == alias.path,
               disk.resolvingSymlinksInPath().standardizedFileURL.path == disk.standardizedFileURL.path,
@@ -46,7 +77,8 @@ enum TestWorkspace {
                   try String(contentsOf: root.appendingPathComponent(owner), encoding: .utf8) == owner else {
                 throw WorkflowError("Deze map is geen testomgeving van Archief.")
             }
-            guard try ProjectStore.read(WorkflowConfig.self, from: WorkflowConfig.url)?.dataPath == local.path else {
+            guard let saved = try ProjectStore.read(WorkflowConfig.self, from: WorkflowConfig.url),
+                  saved.testFolders != nil || saved.dataPath == local.path else {
                 throw WorkflowError("De instellingen van de testomgeving ontbreken.")
             }
             return
@@ -80,8 +112,65 @@ enum TestWorkspace {
         try fm.moveItem(at: temp, to: root)
     }
 
+    static func chooseFolders(ssd: URL, work: URL) throws {
+        guard AppFiles.testing else { throw WorkflowError("Open eerst de testomgeving.") }
+        let ssd = ssd.resolvingSymlinksInPath().standardizedFileURL
+        let work = work.resolvingSymlinksInPath().standardizedFileURL
+        let pair = try TestFolderPair(diskID: TestDirectoryID(ssd), workID: TestDirectoryID(work))
+
+        func ancestors(_ url: URL) throws -> [TestDirectoryID] {
+            var current = url
+            var ids: [TestDirectoryID] = []
+            while true {
+                if fm.fileExists(atPath: current.path) { ids.append(try TestDirectoryID(current, followingLinks: true)) }
+                if current.path == "/" { return ids }
+                current = URL(fileURLWithPath: (current.path as NSString).deletingLastPathComponent, isDirectory: true)
+            }
+        }
+
+        let ssdAncestors = try ancestors(ssd)
+        let workAncestors = try ancestors(work)
+        guard !ssdAncestors.contains(pair.workID), !workAncestors.contains(pair.diskID) else {
+            throw WorkflowError("Kies twee afzonderlijke mappen die niet in elkaar liggen.")
+        }
+        for managed in [AppFiles.testRoot, AppFiles.productionDirectory] {
+            let protected = try ancestors(managed)
+            let managedID = try? TestDirectoryID(managed)
+            guard !protected.contains(pair.diskID), !protected.contains(pair.workID),
+                  managedID.map({ !ssdAncestors.contains($0) && !workAncestors.contains($0) }) ?? true else {
+                throw WorkflowError("Kies mappen buiten de appgegevens van Archief.")
+            }
+        }
+
+        try WorkflowStore.locked {
+            let current = try WorkflowStore.config()
+            if current.diskHint == ssd.path, current.dataPath == work.path, current.testFolders?.diskID == pair.diskID,
+               current.testFolders?.workID == pair.workID { return }
+            let failed = WorkflowCommand.directory.appendingPathComponent("failed")
+            let failures = fm.fileExists(atPath: failed.path) ? try fm.contentsOfDirectory(atPath: failed.path) : []
+            guard WorkflowStore.queued().isEmpty, failures.isEmpty else {
+                throw WorkflowError("Rond eerst de openstaande testopdrachten af.")
+            }
+            var updated = WorkflowConfig()
+            updated.phase = .local
+            updated.diskHint = ssd.path
+            updated.dataPath = work.path
+            updated.volumeID = "testmap-" + String(pair.diskID.device) + "-" + String(pair.diskID.inode)
+            updated.testFolders = pair
+            try ProjectStore.write(updated, to: WorkflowConfig.url)
+        }
+    }
+
     static func toggleDisk() throws {
         try WorkflowStore.locked {
+            var config = try WorkflowStore.config()
+            if config.testFolders != nil {
+                config.testFolders?.connected.toggle()
+                if config.testFolders?.connected == true { try validate(config) }
+                // Connectivity never invalidates already confirmed work.
+                try ProjectStore.write(config, to: WorkflowConfig.url)
+                return
+            }
             let connected = fm.fileExists(atPath: disk.path)
             try fm.moveItem(at: connected ? disk : detached, to: connected ? detached : disk)
         }

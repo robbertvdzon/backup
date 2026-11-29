@@ -69,11 +69,18 @@ final class WorkflowWorker {
 
     private func tick() throws {
         let config = try WorkflowStore.config()
+        if let pair = config.testFolders {
+            guard AppFiles.testing, try TestDirectoryID(URL(fileURLWithPath: config.dataPath)) == pair.workID else {
+                throw WorkflowError("De gekozen werkmap is niet beschikbaar of is vervangen.")
+            }
+        }
         guard config.isConfigured else { state.detail = "Kies eerst een SSD."; return }
-        if state.monitoredVolume != config.volumeID {
+        if state.monitoredVolume != config.volumeID ||
+            (state.monitoredDataPath != nil && state.monitoredDataPath != config.dataPath) {
             if state.monitoredVolume != nil { state = WorkflowState() }
             state.monitoredVolume = config.volumeID
         }
+        state.monitoredDataPath = config.dataPath
         if config.phase == .local {
             if state.monitoringSince == nil { state.monitoringSince = Date() }
         }
@@ -85,7 +92,7 @@ final class WorkflowWorker {
             nextProbe = .distantPast
             nextIndex = .distantPast
             if let disk {
-                if config.phase == .local { try refreshAlias(config: config, disk: disk) }
+                if config.phase == .local && config.testFolders == nil { try refreshAlias(config: config, disk: disk) }
                 if !AppFiles.testing {
                     let process = Process()
                     process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -155,7 +162,10 @@ final class WorkflowWorker {
         }
         let quiet = Date().timeIntervalSince(changedAt) >= 60
         let maximumWait = pendingSince.map { Date().timeIntervalSince($0) >= 300 } ?? false
-        if (quiet || maximumWait || Date().timeIntervalSince(lastRun) >= 3600) && pending.files > 0 {
+        if config.testFolders?.automaticSync == false && pending.files > 0 {
+            state.phase = "Klaar voor synchronisatie"
+            state.detail = "Start de kopie via Synchroniseer nu, of schakel automatische synchronisatie in."
+        } else if (quiet || maximumWait || Date().timeIntervalSince(lastRun) >= 3600) && pending.files > 0 {
             try WorkflowStore.enqueue(.sync)
         } else {
             state.phase = pending.files == 0 ? "Bijgewerkt" : "Wijzigingen verzameld"

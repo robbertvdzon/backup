@@ -123,10 +123,10 @@ struct ProjectPlanner: View {
             Spacer()
             if let remaining {
                 VStack(alignment: .trailing, spacing: 6) {
-                    Text((AppFiles.testing ? "Testdoel · onder " : "Doel · onder ") + AppFiles.limitText).font(.caption).foregroundStyle(.secondary)
+                    Text((config.usesExampleFiles ? "Testdoel · onder " : "Doel · onder ") + config.limitText).font(.caption).foregroundStyle(.secondary)
                     if active?.root.incomplete == true { Text("Scan onvolledig") }
-                    else if remaining < AppFiles.workLimit { Label("Doel bereikt", systemImage: "checkmark.circle").foregroundStyle(tint) }
-                    else { Text("Nog ruim " + size(remaining - AppFiles.workLimit) + " kiezen") }
+                    else if remaining < config.workLimit { Label("Doel bereikt", systemImage: "checkmark.circle").foregroundStyle(tint) }
+                    else { Text("Nog ruim " + size(remaining - config.workLimit) + " kiezen") }
                 }.font(.callout.weight(.medium))
             }
         }
