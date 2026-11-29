@@ -168,6 +168,15 @@ in beide back-updiensten, Syncthing en gekoppelde Adobe-bestanden worden
 gecontroleerd. De laatste bekende controle op Karens Mac meldde ongeveer
 257 GB interne vrije ruimte. De migratie gebruikt altijd de actuele meting.
 
+## Open bevindingen uit de testronde van 29 november 2026
+
+Deze punten worden na de testronde gezamenlijk opgepakt.
+
+- Bij kopiëren en synchroniseren moeten bestanden én mappen hun oorspronkelijke tijdstempels behouden. Controleer bij migratie, sync en terugzetten welke tijdstempels macOS en het doelvolume kunnen overnemen, ook bij geneste en lege mappen.
+- **Vernieuw index** moet grootte en wijzigingstijd per bestand vergelijken en wijzigingen in de bovenliggende mappen zichtbaar maken. Neem ook toevoegingen, verwijderingen en hernoemingen mee. Een bestand kan inhoudelijk wijzigen terwijl de grootte en de wijzigingstijd van zijn bovenliggende map gelijk blijven.
+- Toon per map of de lokale werkmap en haar actieve SSD-kopie exact overeenkomen. Gelijke grootte en wijzigingstijd geven een snelle indicatie. Voor de aanduiding *exact gelijk* is ook controle van de inhoud nodig. Maak zichtbaar wanneer de laatste vergelijking plaatsvond, ook als de SSD inmiddels losgekoppeld is.
+- Verduidelijk **Lokaal** in de eerste fase. In de test wijst `~/data/data` naar `~/data/ssd`. De werkmap toont alle bestanden, maar **Lokaal** staat op 0 B omdat er nog geen zelfstandige werkkopie is. Robbert verwacht hier de zichtbare werkmapgrootte. Bespreek bij de verwerking hoe de UI zowel de werkmapgrootte als de locatie duidelijk kan tonen.
+
 ## Validatie
 
 `macos/test.sh` gebruikt uitsluitend tijdelijke mappen. Het controleert
